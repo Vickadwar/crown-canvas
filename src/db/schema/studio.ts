@@ -31,6 +31,8 @@ export interface PlaylistSidebarConfig {
   shadeName?: string;
   shadeHex?: string;
   promoLabel?: string;
+  /** When true, multiple TVs playing this playlist lock onto the exact same slide & second via UTC clock */
+  syncPlayback?: boolean;
 }
 
 export interface LayoutZone {

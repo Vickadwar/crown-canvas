@@ -485,6 +485,7 @@ export async function GET() {
 
     return Response.json({
       configured: true,
+      serverNowMs: nowMs,
       session,
       canApprove: canAutoApproveContent(session),
       pendingApprovalsCount,

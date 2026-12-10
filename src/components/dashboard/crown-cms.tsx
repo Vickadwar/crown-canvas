@@ -7,7 +7,7 @@
  * grouped sidebar navigation, and 13 modular domain workspaces.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -155,6 +155,9 @@ export function CrownCms() {
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
+  const [liveSyncErrorCount, setLiveSyncErrorCount] = useState<number>(0);
+  const livePollInFlightRef = useRef<boolean>(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
@@ -229,8 +232,13 @@ export function CrownCms() {
       }
 
       setOverviewError(null);
+      const clientNow = Date.now();
+      if (typeof payload.serverNowMs === "number" && Number.isFinite(payload.serverNowMs)) {
+        setServerClockOffsetMs(payload.serverNowMs - clientNow);
+      }
+      setLiveSyncErrorCount(0);
       setData(payload);
-      setLastSyncedAt(Date.now());
+      setLastSyncedAt(clientNow);
 
       if (payload.departments[0]) {
         const firstDeptId = payload.departments[0].id;
@@ -264,31 +272,85 @@ export function CrownCms() {
     };
   }, [loadOverviewData]);
 
-  // Live Fleet & Overview auto-polling (every 10s while visible) + instant refresh on tab focus
-  // so Online/Degraded/Offline status, Now Playing, and incoming pairing PINs stay 100% live!
+  // Featherweight live fleet status poller (<20ms single-query endpoint vs 25-table overview).
+  // Keeps Online/Degraded/Offline badges, Now Playing, and pairing PINs accurate in real time
+  // with server-anchored UTC time so client laptop clock skew NEVER causes false Offline states!
+  const pollLiveFleetStatus = useCallback(async (): Promise<void> => {
+    if (livePollInFlightRef.current) return;
+    livePollInFlightRef.current = true;
+    try {
+      const res = await fetch("/api/screens/live-status", { cache: "no-store" });
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
+      if (!res.ok) {
+        setLiveSyncErrorCount((c) => c + 1);
+        return;
+      }
+      const live = (await res.json()) as {
+        serverNowMs?: number;
+        screens?: OverviewPayload["screens"];
+        pendingPairings?: OverviewPayload["pendingPairings"];
+      };
+      const clientNow = Date.now();
+      if (typeof live.serverNowMs === "number" && Number.isFinite(live.serverNowMs)) {
+        setServerClockOffsetMs(live.serverNowMs - clientNow);
+      }
+      setLiveSyncErrorCount(0);
+      setLastSyncedAt(clientNow);
+      if (Array.isArray(live.screens) || Array.isArray(live.pendingPairings)) {
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            ...(Array.isArray(live.screens) ? { screens: live.screens } : {}),
+            ...(Array.isArray(live.pendingPairings)
+              ? { pendingPairings: live.pendingPairings }
+              : {}),
+          };
+        });
+      }
+    } catch {
+      setLiveSyncErrorCount((c) => c + 1);
+    } finally {
+      livePollInFlightRef.current = false;
+    }
+  }, [router]);
+
+  // Live Fleet & Overview auto-polling: fires IMMEDIATELY on entering Fleet/Overview tab,
+  // every 8s while visible, and immediately on tab visibility restore or window focus!
   useEffect(() => {
     if (activeTab !== "fleet" && activeTab !== "overview") return;
 
-    const silentPoll = () => {
+    const triggerLivePoll = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
         return;
       }
-      void loadOverviewData();
+      void pollLiveFleetStatus();
     };
 
-    const interval = setInterval(silentPoll, 10_000);
+    // Immediate fresh pull upon switching to Fleet & Pairing or Overview
+    triggerLivePoll();
+
+    const interval = setInterval(triggerLivePoll, 8_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void loadOverviewData();
+        void pollLiveFleetStatus();
       }
     };
+    const onFocus = () => {
+      void pollLiveFleetStatus();
+    };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
 
     return () => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [activeTab, loadOverviewData]);
+  }, [activeTab, pollLiveFleetStatus]);
 
   const deptById = useMemo(
     () => new Map((data?.departments ?? []).map((d) => [d.id, d])),
@@ -913,8 +975,10 @@ export function CrownCms() {
                 <FleetTab
                   data={data}
                   onRefresh={fetchOverview}
-                  onSilentRefresh={loadOverviewData}
+                  onSilentRefresh={pollLiveFleetStatus}
                   lastSyncedAt={lastSyncedAt}
+                  serverClockOffsetMs={serverClockOffsetMs}
+                  liveSyncHealthy={liveSyncErrorCount < 2}
                 />
               )}
 

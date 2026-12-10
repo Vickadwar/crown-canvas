@@ -15,6 +15,7 @@ import {
   withDbRetry,
 } from "@/db";
 import { hashDeviceToken } from "@/lib/security";
+import { isR2Configured, uploadBufferToR2 } from "@/lib/storage-provider";
 
 const heartbeatSchema = z.object({
   status: z.enum(["online", "offline"]).default("online"),
@@ -98,6 +99,33 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, status: "offline", serverTime: now.toISOString() });
     }
 
+    let resolvedSnapshotUrl: string | undefined;
+    if (data.snapshotDataUrl) {
+      const match = /^data:(image\/(?:jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+        data.snapshotDataUrl
+      );
+      if (match && isR2Configured()) {
+        try {
+          const mime = match[1];
+          const ext = mime === "image/webp" ? "webp" : "jpg";
+          const bytes = Buffer.from(match[2], "base64");
+          const uploaded = await uploadBufferToR2({
+            objectPath: `snapshots/${screen.id}.${ext}`,
+            body: bytes,
+            contentType: mime,
+            cacheControl: "public, max-age=30, must-revalidate",
+          });
+          // Append timestamp query so CMS Fleet Grid displays the newest snapshot immediately
+          resolvedSnapshotUrl = `${uploaded.publicUrl}?t=${now.getTime()}`;
+        } catch {
+          // Non-fatal fallback only if R2 upload fails transiently
+          resolvedSnapshotUrl = data.snapshotDataUrl;
+        }
+      } else {
+        resolvedSnapshotUrl = data.snapshotDataUrl;
+      }
+    }
+
     await withDbRetry(() =>
       db
         .update(screens)
@@ -113,9 +141,9 @@ export async function POST(request: Request) {
             data.currentItemTitle !== undefined
               ? data.currentItemTitle
               : screen.currentItemTitle,
-          ...(data.snapshotDataUrl
+          ...(resolvedSnapshotUrl
             ? {
-                lastSnapshotUrl: data.snapshotDataUrl,
+                lastSnapshotUrl: resolvedSnapshotUrl,
                 lastSnapshotAt: now,
               }
             : {}),

@@ -9,9 +9,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Camera,
   ChevronLeft,
   ChevronRight,
+  Download,
   Edit3,
   Eraser,
   Layers,
@@ -43,7 +45,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ModernSelect } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
-import { computeScreenHealth } from "@/lib/screen-health";
+import {
+  computeScreenHealth,
+  detectOpenHoursOfflineIncidents,
+} from "@/lib/screen-health";
 import type { OverviewPayload, ScreenItem } from "../cms-types";
 
 interface FleetTabProps {
@@ -51,6 +56,8 @@ interface FleetTabProps {
   onRefresh: () => Promise<void>;
   onSilentRefresh?: () => Promise<void>;
   lastSyncedAt?: number | null;
+  serverClockOffsetMs?: number;
+  liveSyncHealthy?: boolean;
 }
 
 function formatAgeLabel(ageSeconds: number | null): string {
@@ -71,6 +78,8 @@ export function FleetTab({
   onRefresh,
   onSilentRefresh,
   lastSyncedAt,
+  serverClockOffsetMs = 0,
+  liveSyncHealthy = true,
 }: FleetTabProps) {
   const confirm = useConfirm();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -144,8 +153,15 @@ export function FleetTab({
     [data.playlists]
   );
 
-  // Evaluate live screen health against current wall clock (respecting explicit offline disconnect)
+  // Evaluate live screen health against SERVER-ANCHORED UTC time (eliminating admin laptop
+  // clock skew) and freeze local drift if a tab just woke from sleep or live sync is reconnecting
+  // so healthy displays NEVER falsely flip to "All Degraded" or "All Offline"!
   const screenLiveHealth = useMemo(() => {
+    const syncAgeMs = lastSyncedAt ? Math.max(0, nowMs - lastSyncedAt) : 0;
+    const isSyncStale = !liveSyncHealthy || (Boolean(lastSyncedAt) && syncAgeMs > 25_000);
+    const referenceNowMs =
+      (isSyncStale && lastSyncedAt ? lastSyncedAt : nowMs) + serverClockOffsetMs;
+
     const map = new Map<
       string,
       {
@@ -158,8 +174,10 @@ export function FleetTab({
         map.set(s.id, { status: "paused", ageSeconds: s.lastSeenSeconds ?? null });
         continue;
       }
-      const computed = computeScreenHealth(s.lastHeartbeatAt, nowMs);
-      if (s.isOnline === false) {
+      const computed = computeScreenHealth(s.lastHeartbeatAt, referenceNowMs);
+      if (s.isOnline === false && computed.ageSeconds === null) {
+        map.set(s.id, { status: "offline", ageSeconds: null });
+      } else if (s.isOnline === false) {
         map.set(s.id, { status: "offline", ageSeconds: computed.ageSeconds });
       } else {
         map.set(s.id, {
@@ -169,7 +187,7 @@ export function FleetTab({
       }
     }
     return map;
-  }, [data.screens, nowMs]);
+  }, [data.screens, nowMs, lastSyncedAt, serverClockOffsetMs, liveSyncHealthy]);
 
   const filteredScreens = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -224,6 +242,53 @@ export function FleetTab({
     }
     return { all: data.screens.length, online, degraded, offline, paused };
   }, [data.screens, screenLiveHealth]);
+
+  const openHoursOutages = useMemo(
+    () =>
+      detectOpenHoursOfflineIncidents({
+        screens: data.screens,
+        branches: data.branches,
+        countries: data.countries,
+        nowMs: nowMs + serverClockOffsetMs,
+        minOfflineMinutes: 15,
+      }),
+    [data.screens, data.branches, data.countries, nowMs, serverClockOffsetMs]
+  );
+
+  function handleDownloadWindowsKioskBat() {
+    const playerUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/player`
+        : "https://your-app.vercel.app/player";
+    const batLines = [
+      "@echo off",
+      "REM Crown Canvas Zero-Touch Showroom Kiosk Auto-Launcher",
+      "REM Place this file in shell:startup (Win+R -> shell:startup) so this display boots straight into fullscreen.",
+      "timeout /t 8 /nobreak >nul",
+      `set PLAYER_URL=${playerUrl}`,
+      'set EDGE_EXE="C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'set CHROME_EXE="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
+      "if exist %EDGE_EXE% (",
+      "  start \"\" %EDGE_EXE% --kiosk \"%PLAYER_URL%\" --edge-kiosk-type=fullscreen --autoplay-policy=no-user-gesture-required --no-first-run --disable-infobars --disable-session-crashed-bubble",
+      "  exit /b 0",
+      ")",
+      "if exist %CHROME_EXE% (",
+      "  start \"\" %CHROME_EXE% --kiosk \"%PLAYER_URL%\" --autoplay-policy=no-user-gesture-required --no-first-run --disable-infobars --disable-session-crashed-bubble",
+      "  exit /b 0",
+      ")",
+      'start "" "%PLAYER_URL%"',
+    ].join("\r\n");
+    const blob = new Blob([batLines], { type: "application/x-bat;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "CrownCanvas-Kiosk.bat";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success("Downloaded CrownCanvas-Kiosk.bat — place in Windows shell:startup!");
+  }
 
   function openEditScreen(scr: ScreenItem) {
     setEditingScreen(scr);
@@ -683,11 +748,19 @@ export function FleetTab({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-800">
-            <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
-            Live Auto-Sync (10s)
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${liveSyncHealthy
+                ? "border-emerald-200 bg-emerald-50/70 text-emerald-800"
+                : "border-amber-200 bg-amber-50/80 text-amber-800"
+              }`}
+          >
+            <span
+              className={`size-1.5 animate-pulse rounded-full ${liveSyncHealthy ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+            />
+            {liveSyncHealthy ? "Live Auto-Sync (8s)" : "Reconnecting live feed..."}
             {lastSyncedAt && (
-              <span className="text-emerald-700/70">
+              <span className={liveSyncHealthy ? "text-emerald-700/70" : "text-amber-700/80"}>
                 • {formatAgeLabel(Math.max(0, Math.round((nowMs - lastSyncedAt) / 1000)))}
               </span>
             )}
@@ -704,6 +777,42 @@ export function FleetTab({
           </Button>
         </div>
       </div>
+
+      {/* Open-Hours Display Outage Alert (only flags TVs offline >15m while their branch is OPEN!) */}
+      {openHoursOutages.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/85 px-4 py-2.5 text-amber-950">
+          <div className="flex items-center gap-2 text-xs">
+            <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+            <Badge variant="warning" className="text-[10px]">
+              OPEN-HOURS OUTAGE ({openHoursOutages.length})
+            </Badge>
+            <span className="font-medium">
+              {openHoursOutages
+                .slice(0, 3)
+                .map(
+                  (o) =>
+                    `${o.screenName} (${o.branchName}${o.offlineMinutes !== null ? ` • ${o.offlineMinutes}m` : ""
+                    })`
+                )
+                .join(", ")}
+              {openHoursOutages.length > 3
+                ? ` +${openHoursOutages.length - 3} more`
+                : ""}
+            </span>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            className="border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+            onClick={() => {
+              setStatusFilter("offline");
+              setPage(1);
+            }}
+          >
+            Show Offline Displays
+          </Button>
+        </div>
+      )}
 
       {/* Collapsible Pair New Screen Panel */}
       {showPairPanel && (
@@ -840,6 +949,37 @@ export function FleetTab({
                 />
               </div>
             </form>
+
+            {/* Zero-Touch Kiosk Auto-Start Provisioning Kit */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/75 p-3.5 text-xs">
+              <div className="space-y-1">
+                <p className="font-semibold text-zinc-900">
+                  Zero-Touch Kiosk Auto-Start Kit (Windows PC &amp; Smart TVs)
+                </p>
+                <p className="text-[11px] text-zinc-600">
+                  <strong>Windows PC / Mini PC:</strong> Download the launcher script and drop it into{" "}
+                  <code className="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px]">
+                    Win+R → shell:startup
+                  </code>{" "}
+                  for automatic frameless fullscreen boot with sound after power cuts.{" "}
+                  <strong>Sony / Samsung / LG / Hisense TVs:</strong> Bookmark{" "}
+                  <code className="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px]">
+                    /player
+                  </code>{" "}
+                  as the browser homepage (and set Sony HDMI to <em>Graphics + Full Pixel</em>).
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="shrink-0 bg-white"
+                onClick={handleDownloadWindowsKioskBat}
+              >
+                <Download className="size-3.5 text-blue-600" />
+                Download Windows Kiosk (.bat)
+              </Button>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -1324,9 +1464,8 @@ export function FleetTab({
                           return (
                             <>
                               <p
-                                className={`max-w-[190px] truncate font-medium ${
-                                  isLiveOnline ? "text-zinc-800" : "text-zinc-400"
-                                }`}
+                                className={`max-w-[190px] truncate font-medium ${isLiveOnline ? "text-zinc-800" : "text-zinc-400"
+                                  }`}
                               >
                                 {isLiveOnline
                                   ? scr.currentItemTitle || "Playing playlist..."

@@ -1,7 +1,8 @@
 /**
  * @file src/app/api/media/upload-url/route.ts
- * @description Issues signed cloud upload URLs with SHA-256 deduplication (zero duplicate
- * bytes stored) and Supabase Free Tier 48 MB safety guardrail.
+ * @description Issues Cloudflare R2 presigned upload URLs with SHA-256 deduplication
+ * (zero duplicate bytes stored) and zero-egress global edge delivery.
+ * Nothing is ever uploaded to Supabase Storage.
  */
 
 import { z } from "zod";

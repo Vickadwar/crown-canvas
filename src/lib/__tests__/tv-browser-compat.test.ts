@@ -4,6 +4,7 @@ import {
   createTimeoutSignal,
   detectTvDeviceProfile,
   mapRemoteKeyToAction,
+  resolveVideoObjectFit,
   safeLocalGet,
   safeLocalRemove,
   safeLocalSet,
@@ -20,7 +21,8 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(tizen.apiHardwareType, "other");
     assert.equal(tizen.isTvBrowser, true);
     assert.equal(tizen.singleVideoDecoder, true);
-    assert.equal(tizen.maxCacheBytes, 192 * 1024 * 1024);
+    assert.equal(tizen.streamVideosDirect, true);
+    assert.equal(tizen.maxCacheBytes, 96 * 1024 * 1024);
 
     const webos = detectTvDeviceProfile(
       "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.88 Safari/537.36 WebAppManager"
@@ -28,7 +30,8 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(webos.platform, "webos");
     assert.equal(webos.label, "LG webOS TV");
     assert.equal(webos.singleVideoDecoder, true);
-    assert.equal(webos.maxCacheBytes, 192 * 1024 * 1024);
+    assert.equal(webos.streamVideosDirect, true);
+    assert.equal(webos.maxCacheBytes, 96 * 1024 * 1024);
 
     const vidaa = detectTvDeviceProfile(
       "Mozilla/5.0 (Linux; VIDAA 6.0; Hisense) AppleWebKit/537.36 Chrome/94.0.4606.81 Safari/537.36"
@@ -36,6 +39,7 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(vidaa.platform, "vidaa");
     assert.equal(vidaa.label, "Hisense VIDAA TV");
     assert.equal(vidaa.singleVideoDecoder, true);
+    assert.equal(vidaa.streamVideosDirect, true);
 
     const androidTv = detectTvDeviceProfile(
       "Mozilla/5.0 (Linux; Android 11; BRAVIA 4K VH2) AppleWebKit/537.36 Chrome/110.0.0.0 Safari/537.36"
@@ -43,13 +47,15 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(androidTv.platform, "android_tv");
     assert.equal(androidTv.apiHardwareType, "android_tv");
     assert.equal(androidTv.singleVideoDecoder, true);
-    assert.equal(androidTv.maxCacheBytes, 512 * 1024 * 1024);
+    assert.equal(androidTv.streamVideosDirect, true);
+    assert.equal(androidTv.maxCacheBytes, 256 * 1024 * 1024);
 
     const fireTv = detectTvDeviceProfile(
       "Mozilla/5.0 (Linux; Android 9; AFTMM Build/PS7292) AppleWebKit/537.36 Silk/100.1.0"
     );
     assert.equal(fireTv.platform, "fire_tv");
     assert.equal(fireTv.singleVideoDecoder, true);
+    assert.equal(fireTv.streamVideosDirect, true);
 
     const miniPc = detectTvDeviceProfile(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
@@ -57,10 +63,11 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(miniPc.platform, "mini_pc");
     assert.equal(miniPc.isTvBrowser, false);
     assert.equal(miniPc.singleVideoDecoder, false);
+    assert.equal(miniPc.streamVideosDirect, false);
     assert.equal(miniPc.maxCacheBytes, 2048 * 1024 * 1024);
   });
 
-  it("applies CORS attribute only to blob:, same-origin, and Supabase Storage video URLs", () => {
+  it("applies CORS attribute appropriately on desktops while omitting remote CORS on native TV browsers", () => {
     assert.equal(shouldUseVideoCrossOrigin("blob:https://app.example/123"), true);
     assert.equal(shouldUseVideoCrossOrigin("/videos/intro.mp4"), true);
     assert.equal(
@@ -77,10 +84,22 @@ describe("Smart TV browser compatibility helpers", () => {
       ),
       true
     );
+    // Native Smart TV browsers omit crossOrigin on remote HTTPS URLs to prevent Tizen Range CORS failures
+    assert.equal(
+      shouldUseVideoCrossOrigin(
+        "https://pub-3487573cd6b4470384d010b0b24aefbb.r2.dev/marketing/clip.mp4",
+        "https://digital-screen-three.vercel.app",
+        undefined,
+        true
+      ),
+      false
+    );
     assert.equal(
       shouldUseVideoCrossOrigin(
         "https://digital-screen-three.vercel.app/clip.mp4",
-        "https://digital-screen-three.vercel.app"
+        "https://digital-screen-three.vercel.app",
+        undefined,
+        true
       ),
       true
     );
@@ -90,6 +109,54 @@ describe("Smart TV browser compatibility helpers", () => {
         "https://digital-screen-three.vercel.app"
       ),
       false
+    );
+  });
+
+  it("resolves Smart Broadcast Fill cleanly for 16:9 split-stage videos while keeping portrait/uncropped media intact", () => {
+    // Standard 16:9 video in 81% split stage (1.53:1): Smart Broadcast Fill -> cover (zero dark top/bottom bars)
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "smart_fill",
+        stageAspect: 1.53,
+        videoAspect: 16 / 9,
+      }),
+      "cover"
+    );
+    // Legacy default `ambient_fit` also upgrades to Smart Broadcast Fill for 16:9 split-stage videos
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "ambient_fit",
+        stageAspect: 1.53,
+        videoAspect: 16 / 9,
+      }),
+      "cover"
+    );
+    // Portrait video in landscape stage stays uncropped (`contain`) in Smart Broadcast Fill
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "smart_fill",
+        stageAspect: 1.53,
+        videoAspect: 9 / 16,
+      }),
+      "contain"
+    );
+    // Explicit Uncropped Letterbox always returns `contain`
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "uncropped_fit",
+        stageAspect: 1.53,
+        videoAspect: 16 / 9,
+      }),
+      "contain"
+    );
+    // Explicit Edge-to-Edge Fill always returns `cover`
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "edge_cover",
+        stageAspect: 1.53,
+        videoAspect: 9 / 16,
+      }),
+      "cover"
     );
   });
 

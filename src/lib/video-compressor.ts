@@ -42,9 +42,9 @@ export interface VideoCompressionResult {
 }
 
 const DEFAULT_MAX_UPLOAD_BYTES = 46 * 1024 * 1024; // 46 MB ceiling (keeps TV local caches fast)
-const AUTO_FIT_TARGET_BYTES = 24 * 1024 * 1024; // 24 MB signage budget (2x more videos fit in TV cache)
-const HIGH_1080P_TARGET_BYTES = 38 * 1024 * 1024; // 38 MB high-bitrate hero promos
-const BALANCED_720P_TARGET_BYTES = 14 * 1024 * 1024; // 14 MB ultra-compact TV clips
+const AUTO_FIT_TARGET_BYTES = 34 * 1024 * 1024; // 34 MB sharp 1080p signage budget
+const HIGH_1080P_TARGET_BYTES = 44 * 1024 * 1024; // 44 MB broadcast-grade hero promos
+const BALANCED_720P_TARGET_BYTES = 16 * 1024 * 1024; // 16 MB compact TV clips
 const COMPACT_PASSTHROUGH_BYTES = 8 * 1024 * 1024; // Only truly tiny <=8 MB MP4s skip broadcast normalization
 
 let aacEncoderRegistered = false;
@@ -143,14 +143,14 @@ export function computeVideoCompressionPlan(params: {
   const totalBudgetBps = (targetBudgetBytes * 8) / duration;
   const rawVideoBps = Math.floor(totalBudgetBps - audioBitrate);
 
-  let minVideoBps = 450_000;
-  let maxVideoBps = 2_000_000; // Crisp 1080p signage bitrate (~15-20 MB for 2-min promos)
+  let minVideoBps = 550_000;
+  let maxVideoBps = 4_200_000; // Broadcast-crisp 1080p clarity on 55"-65" showroom TVs
   if (preset === "high_1080p") {
-    minVideoBps = 800_000;
-    maxVideoBps = 3_600_000;
+    minVideoBps = 1_200_000;
+    maxVideoBps = 6_000_000;
   } else if (preset === "balanced_720p") {
-    minVideoBps = 400_000;
-    maxVideoBps = 1_300_000;
+    minVideoBps = 450_000;
+    maxVideoBps = 1_600_000;
   }
 
   const videoBitrate = Math.max(minVideoBps, Math.min(maxVideoBps, rawVideoBps));

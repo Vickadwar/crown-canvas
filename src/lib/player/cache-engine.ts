@@ -178,9 +178,15 @@ export async function syncMediaAssetsToDisk(
   assets: ManifestAssetRef[],
   hardwareType: "android_tv" | "mini_pc" | "other" = "android_tv",
   onProgress?: (progress: SyncProgress) => void,
-  maxCacheBytesOverride?: number
+  maxCacheBytesOverride?: number,
+  options?: { skipVideoCaching?: boolean }
 ): Promise<SyncProgress> {
-  const downloadable = assets.filter(isCacheableCloudAsset);
+  const skipVideos = Boolean(options?.skipVideoCaching);
+  const downloadable = assets.filter(
+    (asset) =>
+      isCacheableCloudAsset(asset) &&
+      !(skipVideos && asset.mediaType === "video")
+  );
 
   const persisted = await requestPersistentPlayerStorage();
 
@@ -309,30 +315,43 @@ export async function syncMediaAssetsToDisk(
           if (!fetched.ok) {
             throw new Error(`HTTP ${fetched.status} fetching media`);
           }
-          const blob = await fetched.blob();
-          const hasRoom = await ensureCacheSpaceFor(blob.size);
+          // Stream directly into Cache Storage without allocating a 30-45 MB JS Blob copy
+          // in browser RAM (prevents OOM crashes on Smart TVs and 4 GB showroom Mini PCs!).
+          const contentLenHeader = Number(fetched.headers.get("content-length") || 0);
+          const estimatedSize =
+            Number.isFinite(contentLenHeader) && contentLenHeader > 0
+              ? contentLenHeader
+              : asset.mediaType === "video"
+                ? 24 * 1024 * 1024
+                : 512 * 1024;
+          const hasRoom = await ensureCacheSpaceFor(estimatedSize);
           if (hasRoom) {
-            const storedResponse = new Response(blob, {
-              headers: {
-                "Content-Type": asset.mimeType || blob.type,
-                "Cache-Control": "public, max-age=31536000, immutable",
-              },
+            const headers = new Headers(fetched.headers);
+            if (!headers.get("Content-Type") && asset.mimeType) {
+              headers.set("Content-Type", asset.mimeType);
+            }
+            headers.set("Cache-Control", "public, max-age=31536000, immutable");
+            const streamedResponse = new Response(fetched.body, {
+              status: 200,
+              headers,
             });
-            await cache.put(cacheKey, storedResponse);
+            await cache.put(cacheKey, streamedResponse);
             const nextMeta: CachedAssetMeta = {
               assetId: asset.assetId,
               sha256Checksum: asset.sha256Checksum,
               publicUrl: asset.publicUrl,
               mimeType: asset.mimeType,
-              sizeBytes: blob.size,
+              sizeBytes: estimatedSize,
               cachedAt: Date.now(),
             };
             await putMeta(nextMeta);
             metaById.set(asset.assetId, nextMeta);
-            totalBytes += blob.size;
+            totalBytes += estimatedSize;
             cachedCount++;
             return true;
           } else {
+            // Cancel unread body stream immediately so browser releases socket & buffers
+            void fetched.body?.cancel().catch(() => {});
             lastError = `Device cache cap (${Math.round(maxCacheBytes / (1024 * 1024))} MB) reached`;
             return false;
           }
@@ -391,9 +410,11 @@ export async function syncMediaAssetsToDisk(
  * the `[current, next]` playback window (keeps Android TV RAM usage minimal).
  */
 export async function resolveAssetPlaybackUrl(
-  asset: ManifestAssetRef
+  asset: ManifestAssetRef,
+  options?: { skipVideoCaching?: boolean }
 ): Promise<{ url: string; isBlob: boolean }> {
   if (
+    (options?.skipVideoCaching && asset.mediaType === "video") ||
     !isCacheableCloudAsset(asset) ||
     typeof window === "undefined" ||
     !("caches" in window)

@@ -10,6 +10,7 @@ import {
   assembleAtomicPlaybackQueue,
   buildDailyBroadcastTimeline,
   chunkRecognitionsIntoWallPages,
+  computeSyncedPlaybackCursor,
   getStableSlideContentKey,
   interleavePlaybackItems,
   matchesPromotionForScreen,
@@ -410,4 +411,30 @@ test("pairNewsletterPagesIntoSpreads pairs consecutive portrait pages into wide 
   assert.deepEqual(spreads4[0].pageNumbers, [1, 2]);
   assert.deepEqual(spreads4[1].pageNumbers, [3, 4]);
   assert.equal(spreads4[1].durationSeconds, 23);
+});
+
+test("computeSyncedPlaybackCursor locks multiple TVs onto identical slide & second from UTC time", () => {
+  const items = [
+    { id: "vid-1", durationSeconds: 30 },
+    { id: "img-2", durationSeconds: 15 },
+    { id: "vid-3", durationSeconds: 45 },
+  ]; // totalCycleSeconds = 90s
+
+  // At epoch second 100 -> 100 % 90 = 10s -> Slide 0, offset 10s, remaining 20s
+  const t1 = computeSyncedPlaybackCursor(items, 100_000);
+  assert.equal(t1.totalCycleSeconds, 90);
+  assert.equal(t1.slideIndex, 0);
+  assert.equal(t1.offsetSeconds, 10);
+  assert.equal(t1.remainingSeconds, 20);
+
+  // At epoch second 135 -> 135 % 90 = 45s -> Slide 2, offset 0s, remaining 45s
+  const t2 = computeSyncedPlaybackCursor(items, 135_000);
+  assert.equal(t2.slideIndex, 2);
+  assert.equal(t2.offsetSeconds, 0);
+  assert.equal(t2.remainingSeconds, 45);
+
+  // Two TVs evaluating the same UTC timestamp produce byte-identical cursors
+  const tvA = computeSyncedPlaybackCursor(items, 1_796_891_234_000);
+  const tvB = computeSyncedPlaybackCursor(items, 1_796_891_234_000);
+  assert.deepEqual(tvA, tvB);
 });

@@ -1,9 +1,9 @@
 /**
  * @file src/lib/storage-provider.ts
- * @description Unified cloud object storage adapter supporting Cloudflare R2
- * (`STORAGE_PROVIDER=r2` — 10 GB Free Tier, $0 unlimited egress) and Supabase Storage
- * (`STORAGE_PROVIDER=supabase` fallback). Handles presigned direct browser uploads with
- * 1-year immutable `Cache-Control` headers and smart cross-provider object purging.
+ * @description Cloudflare R2-only cloud object storage adapter (10 GB Free Tier, $0 unlimited
+ * egress, 1-year immutable `Cache-Control` headers for Cloudflare Global Edge CDN caching).
+ * All uploads strictly target Cloudflare R2 — nothing is ever written to Supabase Storage.
+ * (`purgeMediaObject` retains read/delete-only cleanup for any pre-existing legacy URLs.)
  */
 
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -18,15 +18,19 @@ export type StorageProviderKind = "supabase" | "r2";
 
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const R2_FREE_TIER_QUOTA_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB Free Tier
-export const SUPABASE_FREE_TIER_QUOTA_BYTES = 1024 * 1024 * 1024; // 1 GB Free Tier
+export const SUPABASE_FREE_TIER_QUOTA_BYTES = 1024 * 1024 * 1024; // Legacy constant (unused for writes)
 export const R2_MAX_UPLOAD_BYTES = 150 * 1024 * 1024; // 150 MB safety cap on R2
-export const SUPABASE_MAX_UPLOAD_BYTES = 48 * 1024 * 1024; // 48 MB safety cap below Supabase 50 MB limit
+export const SUPABASE_MAX_UPLOAD_BYTES = 48 * 1024 * 1024; // Legacy constant (unused for writes)
 
 let cachedR2Client: S3Client | null = null;
 let cachedR2Key = "";
 
+/**
+ * Crown Canvas strictly uses Cloudflare R2 for all media, newsletter, promotion, audio,
+ * partner logo, showcase product, and Studio uploads. Supabase is used strictly for DB/Auth/Realtime.
+ */
 export function getActiveStorageProvider(): StorageProviderKind {
-  return process.env.STORAGE_PROVIDER === "r2" ? "r2" : "supabase";
+  return "r2";
 }
 
 export function getR2Endpoint(): string | null {
@@ -54,10 +58,7 @@ export function isR2Configured(): boolean {
 }
 
 export function isStorageConfigured(): boolean {
-  if (getActiveStorageProvider() === "r2") {
-    return isR2Configured();
-  }
-  return isSupabaseAdminConfigured();
+  return isR2Configured();
 }
 
 export function getStorageQuotaBytes(
@@ -144,70 +145,67 @@ export async function createSignedMediaUpload(
   bucket: string;
   provider: StorageProviderKind;
 }> {
-  const provider = getActiveStorageProvider();
   const cleanKey = objectPath.replace(/^\/+/, "");
-
-  if (provider === "r2") {
-    const bucket = process.env.R2_BUCKET_NAME?.trim();
-    if (!bucket || !getR2PublicBaseUrl()) {
-      throw new Error(
-        "Missing R2_BUCKET_NAME or R2_PUBLIC_BASE_URL environment variables."
-      );
-    }
-
-    const client = createR2Client();
-    const command = new PutObjectCommand({
-      Bucket: bucket,
-      Key: cleanKey,
-      ContentType: contentType,
-      CacheControl: IMMUTABLE_CACHE_CONTROL,
-    });
-
-    const signedUrl = await getSignedUrl(client, command, { expiresIn: 900 });
-    return {
-      signedUrl,
-      uploadHeaders: {
-        "Content-Type": contentType,
-        "Cache-Control": IMMUTABLE_CACHE_CONTROL,
-      },
-      storagePath: cleanKey,
-      publicUrl: buildR2PublicUrl(cleanKey),
-      bucket,
-      provider: "r2",
-    };
+  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  if (!bucket || !getR2PublicBaseUrl()) {
+    throw new Error(
+      "Cloudflare R2 is not configured. Set R2_ACCOUNT_ID (or S3_API), R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL."
+    );
   }
 
-  const supabase = createSupabaseAdminClient();
-  const bucket = getMediaBucketName();
+  const client = createR2Client();
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: cleanKey,
+    ContentType: contentType,
+    CacheControl: IMMUTABLE_CACHE_CONTROL,
+  });
 
-  const { data: bucketInfo } = await supabase.storage.getBucket(bucket);
-  if (!bucketInfo) {
-    await supabase.storage.createBucket(bucket, { public: true });
-  }
-
-  const { data, error } = await supabase.storage
-    .from(bucket)
-    .createSignedUploadUrl(cleanKey);
-
-  if (error || !data) {
-    throw new Error(error?.message || "Failed to generate signed upload URL");
-  }
-
-  const { data: publicData } = supabase.storage
-    .from(bucket)
-    .getPublicUrl(cleanKey);
-
+  const signedUrl = await getSignedUrl(client, command, { expiresIn: 900 });
   return {
-    signedUrl: data.signedUrl,
-    token: data.token,
+    signedUrl,
     uploadHeaders: {
       "Content-Type": contentType,
-      "cache-control": "31536000",
+      "Cache-Control": IMMUTABLE_CACHE_CONTROL,
     },
     storagePath: cleanKey,
-    publicUrl: publicData.publicUrl,
+    publicUrl: buildR2PublicUrl(cleanKey),
     bucket,
-    provider: "supabase",
+    provider: "r2",
+  };
+}
+
+/**
+ * Server-side direct binary upload to Cloudflare R2 (used for overwritten live TV
+ * proof-of-playback snapshots so Postgres stays lean instead of storing base64 blobs).
+ */
+export async function uploadBufferToR2(params: {
+  objectPath: string;
+  body: Buffer | Uint8Array;
+  contentType: string;
+  cacheControl?: string;
+}): Promise<{ storagePath: string; publicUrl: string }> {
+  const cleanKey = params.objectPath.replace(/^\/+/, "");
+  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  if (!bucket || !getR2PublicBaseUrl()) {
+    throw new Error("Cloudflare R2 is not configured.");
+  }
+
+  const client = createR2Client();
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: cleanKey,
+      Body: params.body,
+      ContentType: params.contentType,
+      CacheControl:
+        params.cacheControl ?? "public, max-age=30, must-revalidate",
+    })
+  );
+
+  return {
+    storagePath: cleanKey,
+    publicUrl: buildR2PublicUrl(cleanKey),
   };
 }
 

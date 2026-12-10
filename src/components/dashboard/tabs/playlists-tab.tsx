@@ -41,6 +41,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Tv,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -58,6 +59,7 @@ import { Label } from "@/components/ui/label";
 import { ModernSelect } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { TaglineBuilder } from "@/components/dashboard/tagline-builder";
+import { TvPreviewModal } from "@/components/dashboard/tv-preview-modal";
 import {
   BUILTIN_DEFAULT_SIDEBAR_ID,
   PartnerLogosPanel,
@@ -208,8 +210,9 @@ export function PlaylistsTab({
   const [newDeptId, setNewDeptId] = useState(data.departments[0]?.id ?? "");
   const [newLayoutId, setNewLayoutId] = useState(data.layouts[0]?.id ?? "");
 
-  // Content picker state
+  // Content picker & Live TV Simulator state
   const [showPicker, setShowPicker] = useState(false);
+  const [showTvPreview, setShowTvPreview] = useState(false);
   const [pickerTab, setPickerTab] = useState<"media" | "studio" | "promotions">("media");
   const [pickerSearch, setPickerSearch] = useState("");
   const [togglingPromoId, setTogglingPromoId] = useState<string | null>(null);
@@ -493,8 +496,8 @@ export function PlaylistsTab({
                 type="button"
                 onClick={() => setSubTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${active
-                    ? "bg-white text-zinc-950 shadow-2xs ring-1 ring-zinc-200/80"
-                    : "text-zinc-500 hover:text-zinc-900"
+                  ? "bg-white text-zinc-950 shadow-2xs ring-1 ring-zinc-200/80"
+                  : "text-zinc-500 hover:text-zinc-900"
                   }`}
               >
                 <Icon className="size-3.5" />
@@ -773,6 +776,15 @@ export function PlaylistsTab({
                       <Button
                         size="sm"
                         variant="outline"
+                        onClick={() => setShowTvPreview(true)}
+                        title="Preview this playlist inside an interactive 16:9 / 9:16 TV Simulator"
+                      >
+                        <Tv className="size-3.5 text-emerald-600" />
+                        Preview as TV
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
                         onClick={() => setShowPicker((v) => !v)}
                       >
                         <Plus className="size-3.5" />
@@ -795,8 +807,8 @@ export function PlaylistsTab({
                     </div>
                   </div>
 
-                  {/* Ambient Music, Targeted Promotion Interleaving, Partner Ticker & Poster/Video Stage Controls */}
-                  <div className="grid gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 md:grid-cols-5">
+                  {/* Ambient Music, Targeted Promotion Interleaving, Partner Ticker, Stage Fit & Multi-TV Sync-Lock */}
+                  <div className="grid gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 md:grid-cols-6">
                     <div className="space-y-1">
                       <Label className="text-[11px] text-zinc-600">
                         Background Music
@@ -900,7 +912,12 @@ export function PlaylistsTab({
                       </Label>
                       <ModernSelect
                         size="xs"
-                        value={activePlaylist.mediaFitMode || "ambient_fit"}
+                        value={
+                          activePlaylist.mediaFitMode === "ambient_fit" ||
+                            !activePlaylist.mediaFitMode
+                            ? "smart_fill"
+                            : activePlaylist.mediaFitMode
+                        }
                         onValueChange={(v) =>
                           void handlePatchPlaylist(
                             activePlaylist.id,
@@ -909,12 +926,61 @@ export function PlaylistsTab({
                           )
                         }
                         options={[
-                          { value: "ambient_fit", label: "Smart Fit (Keep Logos)" },
-                          { value: "edge_cover", label: "Edge-to-Edge Fill" },
+                          {
+                            value: "smart_fill",
+                            label: "Smart Broadcast Fill (Zero Dark Bars)",
+                          },
+                          {
+                            value: "edge_cover",
+                            label: "Edge-to-Edge Fill (All Media)",
+                          },
+                          {
+                            value: "uncropped_fit",
+                            label: "Uncropped Letterbox (Bright Matte)",
+                          },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-zinc-600">
+                        Multi-TV Sync-Lock
+                      </Label>
+                      <ModernSelect
+                        size="xs"
+                        value={
+                          activePlaylist.sidebarConfig?.syncPlayback
+                            ? "sync"
+                            : "independent"
+                        }
+                        onValueChange={(v) =>
+                          void handlePatchPlaylist(
+                            activePlaylist.id,
+                            {
+                              sidebarConfig: {
+                                ...(activePlaylist.sidebarConfig ?? {}),
+                                syncPlayback: v === "sync",
+                              },
+                            },
+                            v === "sync"
+                              ? "Enabled Multi-TV Sync-Lock & pushed to showroom TVs"
+                              : "Switched to independent playback & pushed to TVs"
+                          )
+                        }
+                        options={[
+                          { value: "independent", label: "Off (Independent)" },
+                          { value: "sync", label: "Sync-Lock Showroom TVs" },
                         ]}
                       />
                     </div>
                   </div>
+
+                  {showTvPreview && (
+                    <TvPreviewModal
+                      playlist={activePlaylist}
+                      data={data}
+                      onClose={() => setShowTvPreview(false)}
+                    />
+                  )}
 
                   {/* Collapsible Add Content Picker (Media Library + Studio Slides) */}
                   {showPicker && (
@@ -1054,8 +1120,8 @@ export function PlaylistsTab({
                               .map((pr) => {
                                 const isEmbedded = Boolean(
                                   activePlaylist &&
-                                    Array.isArray(pr.targetPlaylistIds) &&
-                                    pr.targetPlaylistIds.includes(activePlaylist.id)
+                                  Array.isArray(pr.targetPlaylistIds) &&
+                                  pr.targetPlaylistIds.includes(activePlaylist.id)
                                 );
                                 return (
                                   <button
@@ -1065,11 +1131,10 @@ export function PlaylistsTab({
                                     onClick={() =>
                                       void handleTogglePromoInActivePlaylist(pr.id)
                                     }
-                                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${
-                                      isEmbedded
+                                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${isEmbedded
                                         ? "border-emerald-500 bg-emerald-50/50"
                                         : "border-zinc-200 bg-white hover:border-zinc-950"
-                                    }`}
+                                      }`}
                                   >
                                     <div className="min-w-0">
                                       <p className="truncate font-semibold">

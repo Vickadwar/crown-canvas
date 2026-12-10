@@ -517,7 +517,7 @@ export function MediaTab({ data, onRefresh }: MediaTabProps) {
 
   const usedMb = ((data.storageStats?.totalBytesUsed ?? 0) / (1024 * 1024)).toFixed(1);
   const quotaMb = Math.round(
-    (data.storageStats?.quotaBytes ?? 1073741824) / (1024 * 1024)
+    (data.storageStats?.quotaBytes ?? 10 * 1024 * 1024 * 1024) / (1024 * 1024)
   );
 
   return (

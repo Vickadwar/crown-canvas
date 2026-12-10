@@ -11,7 +11,9 @@ const patchPlaylistSchema = z.object({
   promoInjectEveryN: z.number().int().min(-1).max(50).optional(),
   showPartnerLogos: z.boolean().optional(),
   partnerTickerMode: z.enum(["pinned_right", "inline_scroll", "hidden"]).optional(),
-  mediaFitMode: z.enum(["ambient_fit", "edge_cover"]).optional(),
+  mediaFitMode: z
+    .enum(["smart_fill", "ambient_fit", "edge_cover", "uncropped_fit"])
+    .optional(),
   stageBackdrop: z.enum(["ambient_blur", "crown_navy", "showroom_light"]).optional(),
   name: z.string().min(2).max(150).optional(),
   tickerText: z.string().max(1000).nullable().optional(),
@@ -26,6 +28,7 @@ const patchPlaylistSchema = z.object({
       shadeName: z.string().max(80).optional(),
       shadeHex: z.string().max(16).optional(),
       promoLabel: z.string().max(100).optional(),
+      syncPlayback: z.boolean().optional(),
     })
     .nullable()
     .optional(),

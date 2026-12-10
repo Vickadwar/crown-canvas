@@ -394,6 +394,69 @@ export function pairNewsletterPagesIntoSpreads<
   return spreads;
 }
 
+export interface SyncedPlaybackCursor {
+  slideIndex: number;
+  offsetSeconds: number;
+  remainingSeconds: number;
+  totalCycleSeconds: number;
+}
+
+/**
+ * Deterministic UTC-clock playback cursor for Synchronized Multi-TV Showroom Mode ("Sync-Lock").
+ * Given identical playlist items and server-anchored UTC time, every paired TV in a showroom
+ * resolves the exact same `slideIndex` and intra-slide `offsetSeconds` simultaneously!
+ */
+export function computeSyncedPlaybackCursor<
+  T extends { durationSeconds?: number | null }
+>(items: T[], serverNowMs: number): SyncedPlaybackCursor {
+  if (items.length === 0) {
+    return {
+      slideIndex: 0,
+      offsetSeconds: 0,
+      remainingSeconds: 15,
+      totalCycleSeconds: 0,
+    };
+  }
+
+  const durations = items.map((item) =>
+    Math.max(5, Math.round(Number(item.durationSeconds) || 15))
+  );
+  const totalCycleSeconds = durations.reduce((sum, d) => sum + d, 0);
+  if (totalCycleSeconds <= 0) {
+    return {
+      slideIndex: 0,
+      offsetSeconds: 0,
+      remainingSeconds: 15,
+      totalCycleSeconds: 0,
+    };
+  }
+
+  const safeEpochSec = Math.max(0, Math.floor(serverNowMs / 1000));
+  const cyclePos = safeEpochSec % totalCycleSeconds;
+
+  let acc = 0;
+  for (let i = 0; i < durations.length; i++) {
+    const dur = durations[i];
+    if (cyclePos < acc + dur) {
+      const offsetSeconds = cyclePos - acc;
+      return {
+        slideIndex: i,
+        offsetSeconds,
+        remainingSeconds: Math.max(1, dur - offsetSeconds),
+        totalCycleSeconds,
+      };
+    }
+    acc += dur;
+  }
+
+  return {
+    slideIndex: 0,
+    offsetSeconds: 0,
+    remainingSeconds: durations[0],
+    totalCycleSeconds,
+  };
+}
+
 export interface TimelineSlot {
   hour: number;
   label: string;

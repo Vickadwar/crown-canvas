@@ -10,6 +10,7 @@
 import { useMemo } from "react";
 import {
   Activity,
+  AlertTriangle,
   Building2,
   Film,
   HardDrive,
@@ -43,6 +44,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { detectOpenHoursOfflineIncidents } from "@/lib/screen-health";
 import type { NavTab, OverviewPayload } from "../cms-types";
 
 interface OverviewTabProps {
@@ -106,6 +108,18 @@ export function OverviewTab({ data, onNavigate }: OverviewTabProps) {
     [data.overrides]
   );
 
+  const openHoursOutages = useMemo(
+    () =>
+      detectOpenHoursOfflineIncidents({
+        screens: data.screens,
+        branches: data.branches,
+        countries: data.countries,
+        nowMs: data.serverNowMs ?? undefined,
+        minOfflineMinutes: 15,
+      }),
+    [data.screens, data.branches, data.countries, data.serverNowMs]
+  );
+
   const uptimePct =
     data.screens.length > 0
       ? Math.round((fleetBreakdown.online / data.screens.length) * 100)
@@ -114,7 +128,9 @@ export function OverviewTab({ data, onNavigate }: OverviewTabProps) {
   const usedMb = (data.storageStats?.totalBytesUsed ?? 0) / (1024 * 1024);
   const quotaMb = Math.max(
     1,
-    Math.round((data.storageStats?.quotaBytes ?? 1073741824) / (1024 * 1024))
+    Math.round(
+      (data.storageStats?.quotaBytes ?? 10 * 1024 * 1024 * 1024) / (1024 * 1024)
+    )
   );
   const storagePct = Math.min(100, (usedMb / quotaMb) * 100);
 
@@ -141,6 +157,40 @@ export function OverviewTab({ data, onNavigate }: OverviewTabProps) {
             onClick={() => onNavigate("broadcasts")}
           >
             Manage Broadcasts
+          </Button>
+        </div>
+      )}
+
+      {/* Operating-Hours-Aware Display Outage Alert (ignores closed Eco-Standby hours!) */}
+      {openHoursOutages.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-3 text-amber-950">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+            <Badge variant="warning">OPEN-HOURS OUTAGE</Badge>
+            <span className="text-xs font-semibold">
+              {openHoursOutages.length} display
+              {openHoursOutages.length === 1 ? "" : "s"} offline during open branch hours:{" "}
+              <span className="font-normal text-amber-900">
+                {openHoursOutages
+                  .slice(0, 3)
+                  .map(
+                    (o) =>
+                      `${o.screenName} (${o.branchName}${
+                        o.offlineMinutes !== null ? ` • ${o.offlineMinutes}m` : ""
+                      })`
+                  )
+                  .join(", ")}
+                {openHoursOutages.length > 3 ? ` +${openHoursOutages.length - 3} more` : ""}
+              </span>
+            </span>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            className="border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+            onClick={() => onNavigate("fleet")}
+          >
+            Inspect in Fleet &amp; Pairing
           </Button>
         </div>
       )}

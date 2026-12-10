@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildR2PublicUrl,
+  getActiveStorageProvider,
   getMaxUploadBytes,
   getStorageQuotaBytes,
   isR2StorageUrl,
@@ -13,7 +14,11 @@ import {
   SUPABASE_MAX_UPLOAD_BYTES,
 } from "../storage-provider";
 
-describe("storage-provider dual Cloudflare R2 / Supabase adapter", () => {
+describe("storage-provider Cloudflare R2-only adapter", () => {
+  it("always enforces Cloudflare R2 as the sole active storage provider (never writes to Supabase Storage)", () => {
+    assert.equal(getActiveStorageProvider(), "r2");
+  });
+
   it("reports accurate quota and single-file upload limits per provider", () => {
     assert.equal(getStorageQuotaBytes("r2"), R2_FREE_TIER_QUOTA_BYTES);
     assert.equal(getStorageQuotaBytes("supabase"), SUPABASE_FREE_TIER_QUOTA_BYTES);

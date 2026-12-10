@@ -208,3 +208,106 @@ export function isWithinOperatingHours(
     now,
   }).isOpen;
 }
+
+export interface OpenHoursOfflineIncident {
+  screenId: string;
+  screenName: string;
+  branchId: string;
+  branchName: string;
+  countryCode: string;
+  offlineMinutes: number | null;
+  lastHeartbeatAt: string | null;
+  branchWindowLabel: string;
+}
+
+/**
+ * Evaluates active displays against their showroom's LIVE operating schedule to flag
+ * genuine open-hours display outages (default >= 15 min offline while the branch is OPEN),
+ * cleanly ignoring closed nights, Sundays, Public Holidays, and manually Paused screens.
+ */
+export function detectOpenHoursOfflineIncidents(params: {
+  screens: Array<{
+    id: string;
+    name: string;
+    branchId: string;
+    isActive?: boolean | null;
+    isOnline?: boolean | null;
+    lastHeartbeatAt?: Date | string | null;
+  }>;
+  branches: Array<{
+    id: string;
+    name: string;
+    countryId?: string | null;
+    openingTime?: string | null;
+    closingTime?: string | null;
+    operatingSchedule?: BranchOperatingSchedule | null;
+  }>;
+  countries: Array<{
+    id: string;
+    code: string;
+    timezone: string;
+  }>;
+  nowMs?: number;
+  minOfflineMinutes?: number;
+}): OpenHoursOfflineIncident[] {
+  const nowMs = params.nowMs ?? Date.now();
+  const nowDate = new Date(nowMs);
+  const minOfflineSec = Math.max(2, Math.floor(params.minOfflineMinutes ?? 15)) * 60;
+
+  const branchById = new Map(params.branches.map((b) => [b.id, b]));
+  const countryById = new Map(params.countries.map((c) => [c.id, c]));
+  const incidents: OpenHoursOfflineIncident[] = [];
+
+  for (const scr of params.screens) {
+    if (scr.isActive === false) continue;
+
+    const health = computeScreenHealth(scr.lastHeartbeatAt, nowMs);
+    const explicitlyOffline = scr.isOnline === false;
+    const isOfflineLongEnough =
+      (explicitlyOffline && (health.ageSeconds === null || health.ageSeconds >= minOfflineSec)) ||
+      (health.healthStatus === "offline" &&
+        (health.ageSeconds === null || health.ageSeconds >= minOfflineSec));
+
+    if (!isOfflineLongEnough) continue;
+
+    const br = branchById.get(scr.branchId);
+    const country = br?.countryId ? countryById.get(br.countryId) : undefined;
+    const tz = country?.timezone || "Africa/Nairobi";
+
+    const opStatus = br
+      ? evaluateOperatingStatus({
+          openingTime: br.openingTime,
+          closingTime: br.closingTime,
+          operatingSchedule: br.operatingSchedule ?? null,
+          timezone: tz,
+          now: nowDate,
+        })
+      : { isOpen: true, reason: "Always Open", activeWindow: undefined };
+
+    // Ignore normal closed-hours Eco-Standby screens
+    if (!opStatus.isOpen) continue;
+
+    const hbIso =
+      scr.lastHeartbeatAt instanceof Date
+        ? scr.lastHeartbeatAt.toISOString()
+        : typeof scr.lastHeartbeatAt === "string"
+          ? scr.lastHeartbeatAt
+          : null;
+
+    incidents.push({
+      screenId: scr.id,
+      screenName: scr.name,
+      branchId: scr.branchId,
+      branchName: br?.name ?? "Unassigned Location",
+      countryCode: country?.code ?? "KE",
+      offlineMinutes:
+        health.ageSeconds !== null ? Math.round(health.ageSeconds / 60) : null,
+      lastHeartbeatAt: hbIso,
+      branchWindowLabel: opStatus.activeWindow || opStatus.reason,
+    });
+  }
+
+  return incidents.sort(
+    (a, b) => (b.offlineMinutes ?? 999999) - (a.offlineMinutes ?? 999999)
+  );
+}

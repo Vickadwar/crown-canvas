@@ -530,6 +530,7 @@ export interface AppLicenseInfo {
 
 export interface OverviewPayload {
   configured: boolean;
+  serverNowMs?: number;
   storageReady: boolean;
   session?: SessionInfo;
   canApprove?: boolean;

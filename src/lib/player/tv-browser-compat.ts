@@ -26,6 +26,12 @@ export interface TvDeviceProfile {
    * When true, the player avoids mounting a second hidden `<video preload="auto">` preloader.
    */
   singleVideoDecoder: boolean;
+  /**
+   * When true (all native Smart TV browsers), videos stream directly over HTTP Range
+   * from Cloudflare R2 ($0 egress) instead of buffering 30-45 MB Blobs into TV browser RAM
+   * (eliminating Samsung Tizen / LG webOS / Hisense 3-second OOM black/white screen crashes).
+   */
+  streamVideosDirect: boolean;
   /** Conservative local Cache Storage ceiling in bytes suited for the device class. */
   maxCacheBytes: number;
 }
@@ -50,7 +56,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "other",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 192 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 96 * MB,
     };
   }
 
@@ -62,7 +69,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "other",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 192 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 96 * MB,
     };
   }
 
@@ -74,7 +82,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "other",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 192 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 96 * MB,
     };
   }
 
@@ -86,7 +95,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "android_tv",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 512 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 256 * MB,
     };
   }
 
@@ -107,7 +117,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "android_tv",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 512 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 256 * MB,
     };
   }
 
@@ -129,7 +140,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "other",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 192 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 96 * MB,
     };
   }
 
@@ -141,7 +153,8 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
       apiHardwareType: "android_tv",
       isTvBrowser: true,
       singleVideoDecoder: true,
-      maxCacheBytes: 512 * MB,
+      streamVideosDirect: true,
+      maxCacheBytes: 256 * MB,
     };
   }
 
@@ -151,6 +164,7 @@ export function detectTvDeviceProfile(userAgent?: string): TvDeviceProfile {
     apiHardwareType: "mini_pc",
     isTvBrowser: false,
     singleVideoDecoder: false,
+    streamVideosDirect: false,
     maxCacheBytes: 2048 * MB,
   };
 }
@@ -349,13 +363,18 @@ export function addFullscreenChangeListener(listener: () => void): () => void {
 export function shouldUseVideoCrossOrigin(
   videoUrl: string,
   currentOrigin?: string,
-  trustedHost?: string
+  trustedHost?: string,
+  isTvBrowser: boolean = false
 ): boolean {
   if (!videoUrl) return false;
   if (videoUrl.startsWith("blob:") || videoUrl.startsWith("/")) return true;
   try {
     const parsed = new URL(videoUrl);
     if (currentOrigin && parsed.origin === currentOrigin) return true;
+    // Native Smart TV browsers (Samsung Tizen, LG webOS, Hisense VIDAA) perform best when
+    // streaming remote HTTPS video without `crossOrigin="anonymous"`, avoiding Range CORS
+    // preflight failures and keeping the native hardware AVPlay decoder engaged.
+    if (isTvBrowser) return false;
     if (
       parsed.hostname.endsWith(".supabase.co") ||
       parsed.hostname.endsWith(".supabase.in") ||
@@ -369,6 +388,44 @@ export function shouldUseVideoCrossOrigin(
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolves crisp hardware-overlay video object-fit (`cover` vs `contain`) for the main stage.
+ * - `edge_cover`: always fills 100% edge-to-edge.
+ * - `uncropped_fit`: always preserves 100% of frame via `contain`.
+ * - `smart_fill` (and default `ambient_fit`): fills 100% height cleanly (`cover`, zero dark
+ *   top/bottom bars) when a landscape 16:9 video is within 22% of the landscape split stage
+ *   (e.g., 16:9 in our 1.53:1 81% split stage trims only ~7% per side inside TV title-safe area),
+ *   while keeping portrait, square, or ultrawide videos uncropped (`contain`).
+ */
+export function resolveVideoObjectFit(params: {
+  mediaFitMode?: string | null;
+  itemFitOverride?: string | null;
+  stageAspect: number;
+  videoAspect: number;
+}): "cover" | "contain" {
+  const override = params.itemFitOverride;
+  if (override === "edge_cover") return "cover";
+  if (
+    override === "uncropped_fit" ||
+    override === "showroom_light" ||
+    override === "ambient_blur"
+  ) {
+    return "contain";
+  }
+
+  const mode = params.mediaFitMode || "smart_fill";
+  if (mode === "edge_cover") return "cover";
+  if (mode === "uncropped_fit") return "contain";
+
+  // Smart Broadcast Fill (`smart_fill` or legacy default `ambient_fit`)
+  const sAspect = Number.isFinite(params.stageAspect) && params.stageAspect > 0 ? params.stageAspect : 1.53;
+  const vAspect = Number.isFinite(params.videoAspect) && params.videoAspect > 0 ? params.videoAspect : 16 / 9;
+  const bothLandscape = sAspect >= 1.25 && vAspect >= 1.25;
+  const relativeDiff = Math.abs(sAspect - vAspect) / Math.max(sAspect, vAspect);
+
+  return bothLandscape && relativeDiff <= 0.22 ? "cover" : "contain";
 }
 
 // ---------------------------------------------------------------------------

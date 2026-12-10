@@ -51,6 +51,7 @@ import {
   getFullscreenElement,
   mapRemoteKeyToAction,
   requestElementFullscreen,
+  resolveVideoObjectFit,
   safeLocalGet,
   safeLocalRemove,
   safeLocalSet,
@@ -61,6 +62,7 @@ import {
 } from "@/lib/player/tv-browser-compat";
 import { evaluateOperatingStatus } from "@/lib/screen-health";
 import {
+  computeSyncedPlaybackCursor,
   getStableSlideContentKey,
   resolvePreservedSlideIndex,
 } from "@/lib/schedule-resolver";
@@ -278,7 +280,8 @@ const DEFAULT_TV_PROFILE: TvDeviceProfile = {
   apiHardwareType: "android_tv",
   isTvBrowser: true,
   singleVideoDecoder: true,
-  maxCacheBytes: 512 * 1024 * 1024,
+  streamVideosDirect: true,
+  maxCacheBytes: 256 * 1024 * 1024,
 };
 
 function formatEastAfricaClock(timezone?: string): string {
@@ -352,13 +355,27 @@ export function PlayerClient() {
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
   const bgAudioRef = useRef<HTMLAudioElement | null>(null);
   const deviceJitterMsRef = useRef<number>(0);
+  const serverClockOffsetRef = useRef<number>(0);
   const tvProfileRef = useRef<TvDeviceProfile>(DEFAULT_TV_PROFILE);
+  const syncProgressRef = useRef<SyncProgress>(syncProgress);
+  const sessionStartedAtRef = useRef<number>(0);
+  const ambilightSampledKeyRef = useRef<string | null>(null);
   const remoteHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const branchHoursRef = useRef<{
     openingTime?: string;
     closingTime?: string;
     operatingSchedule?: BranchOperatingSchedule | null;
   }>({});
+
+  useEffect(() => {
+    syncProgressRef.current = syncProgress;
+  }, [syncProgress]);
+
+  useEffect(() => {
+    if (sessionStartedAtRef.current === 0) {
+      sessionStartedAtRef.current = Date.now();
+    }
+  }, []);
 
   useEffect(() => {
     manifestRef.current = manifest;
@@ -745,7 +762,13 @@ export function PlayerClient() {
         const etag = res.headers.get("etag");
         if (etag) manifestEtagRef.current = etag;
 
-        const data = (await res.json()) as PlayerManifest;
+        const data = (await res.json()) as PlayerManifest & { generatedAt?: string };
+        if (data.generatedAt) {
+          const srvMs = Date.parse(data.generatedAt);
+          if (Number.isFinite(srvMs)) {
+            serverClockOffsetRef.current = srvMs - Date.now();
+          }
+        }
         safeLocalSet(STORAGE_MANIFEST_KEY, JSON.stringify(data));
 
         // Detect newly deployed Vercel build so non-fullscreen displays automatically pull
@@ -871,11 +894,18 @@ export function PlayerClient() {
           });
         }
 
+        // Ensure accurate runtime device profile before deciding whether to stream videos
+        // directly from Cloudflare R2 (Smart TVs) vs caching locally on disk (Mini PCs).
+        if (typeof navigator !== "undefined") {
+          tvProfileRef.current = detectTvDeviceProfile();
+        }
+
         await syncMediaAssetsToDisk(
           mediaRefs,
           tvProfileRef.current.apiHardwareType,
           setSyncProgress,
-          tvProfileRef.current.maxCacheBytes
+          tvProfileRef.current.maxCacheBytes,
+          { skipVideoCaching: tvProfileRef.current.streamVideosDirect }
         );
 
         // Commit background-staged manifest cleanly AFTER caching completes, preserving the
@@ -1050,12 +1080,27 @@ export function PlayerClient() {
     captureAndUploadSnapshot,
   ]);
 
-  // 5. Send 30s heartbeat + process queued remote commands
+  // 5. Uninterrupted 25s heartbeat + remote commands (ref-isolated so downloads/manifest refreshes
+  // NEVER cancel or reset the heartbeat timer — eliminating false Degraded/Offline in Fleet!)
+  const heartbeatActionsRef = useRef({
+    runAtomicClearCache,
+    runSeamlessReload,
+    captureAndUploadSnapshot,
+  });
+  useEffect(() => {
+    heartbeatActionsRef.current = {
+      runAtomicClearCache,
+      runSeamlessReload,
+      captureAndUploadSnapshot,
+    };
+  }, [runAtomicClearCache, runSeamlessReload, captureAndUploadSnapshot]);
+
   useEffect(() => {
     if (!deviceToken) return;
 
     const sendHeartbeat = async () => {
       try {
+        const sp = syncProgressRef.current;
         const res = await fetch("/api/player/heartbeat", {
           method: "POST",
           headers: {
@@ -1064,9 +1109,9 @@ export function PlayerClient() {
           },
           body: JSON.stringify({
             status: "online",
-            cacheStatus: syncProgress.status,
-            cachedAssetCount: syncProgress.cachedCount,
-            storageUsedMb: syncProgress.storageUsedMb,
+            cacheStatus: sp.status,
+            cachedAssetCount: sp.cachedCount,
+            storageUsedMb: sp.storageUsedMb,
             appVersion: PLAYER_BUILD_VERSION,
             resolution: `${window.screen.width}x${window.screen.height}`,
             currentItemTitle: currentItemTitleRef.current,
@@ -1086,20 +1131,21 @@ export function PlayerClient() {
           command: string;
         }>;
 
+        const actions = heartbeatActionsRef.current;
         for (const cmd of commands) {
           if (!claimCommandOnce(cmd.id)) continue;
           if (cmd.command === "identify") {
             setIdentifyBanner(true);
             setTimeout(() => setIdentifyBanner(false), 10_000);
           } else if (cmd.command === "clear_cache") {
-            await runAtomicClearCache(deviceToken);
+            await actions.runAtomicClearCache(deviceToken);
           } else if (cmd.command === "screenshot") {
-            await captureAndUploadSnapshot(deviceToken);
+            await actions.captureAndUploadSnapshot(deviceToken);
           } else if (
             cmd.command === "reload" ||
             cmd.command === "restart_player"
           ) {
-            await runSeamlessReload(deviceToken);
+            await actions.runSeamlessReload(deviceToken);
           }
         }
       } catch {
@@ -1110,8 +1156,17 @@ export function PlayerClient() {
     const jitter = deviceJitterMsRef.current;
     const initialHb = setTimeout(() => {
       void sendHeartbeat();
-    }, 2500 + (jitter % 2500));
-    const hbTimer = setInterval(sendHeartbeat, 30_000 + (jitter % 3000));
+    }, 1500 + (jitter % 2000));
+    const hbTimer = setInterval(sendHeartbeat, 25_000 + (jitter % 2500));
+
+    const onNetworkRestore = () => {
+      void sendHeartbeat();
+    };
+    const onTabVisible = () => {
+      if (document.visibilityState === "visible") {
+        void sendHeartbeat();
+      }
+    };
 
     // Report instant offline status when TV tab/browser closes cleanly so Fleet & Pairing
     // reflects disconnected displays immediately instead of waiting for the 90s timeout.
@@ -1134,20 +1189,17 @@ export function PlayerClient() {
       }
     };
     window.addEventListener("pagehide", reportOfflineOnClose);
+    window.addEventListener("online", onNetworkRestore);
+    document.addEventListener("visibilitychange", onTabVisible);
 
     return () => {
       clearTimeout(initialHb);
       clearInterval(hbTimer);
       window.removeEventListener("pagehide", reportOfflineOnClose);
+      window.removeEventListener("online", onNetworkRestore);
+      document.removeEventListener("visibilitychange", onTabVisible);
     };
-  }, [
-    deviceToken,
-    syncProgress,
-    runAtomicClearCache,
-    runSeamlessReload,
-    resetLocalPairing,
-    captureAndUploadSnapshot,
-  ]);
+  }, [deviceToken, resetLocalPairing]);
 
   // 5B. Proof-of-Play Telemetry Queue & Batch Flush (45s)
   useEffect(() => {
@@ -1234,9 +1286,11 @@ export function PlayerClient() {
   }, [currentItem?.id, currentContentKey, currentMediaKey, currentItem?.title]);
 
   // Capture a lightweight 480x270 freeze-frame right before switching away from a video
-  // so the incoming video never flashes a dead black screen while decoding Frame 0.
+  // on desktop/Mini PCs (skipped on native Smart TV browsers to avoid GPU-to-CPU canvas stalls).
+  const isTvBrowserState = tvProfile.isTvBrowser;
   const captureVideoFreezeFrame = useCallback(
     (video: HTMLVideoElement | null) => {
+      if (isTvBrowserState) return;
       if (!video || video.readyState < 2 || video.videoWidth <= 0) return;
       try {
         const c = document.createElement("canvas");
@@ -1250,7 +1304,7 @@ export function PlayerClient() {
         // Ignore cross-origin tainted frames silently
       }
     },
-    []
+    [isTvBrowserState]
   );
 
   const currentPlaybackUrl =
@@ -1318,7 +1372,13 @@ export function PlayerClient() {
           });
         }
       }
-      if (nextItem?.kind === "media_asset" && nextMediaKey) {
+      // Only pre-hydrate lightweight images/PDFs in the `next` slot — NEVER allocate a second
+      // 30-45 MB video Blob in RAM simultaneously (prevents browser OOM crashes across all devices!).
+      if (
+        nextItem?.kind === "media_asset" &&
+        nextMediaKey &&
+        nextItem.mediaType !== "video"
+      ) {
         pushTarget(nextMediaKey, {
           assetId: nextItem.assetId,
           sha256Checksum: nextItem.sha256Checksum,
@@ -1342,14 +1402,19 @@ export function PlayerClient() {
         }
       }
 
+      const skipVideoCaching = tvProfileRef.current.streamVideosDirect;
       const nextMap: Record<string, string> = {};
       for (const { key, ref } of targets) {
+        if (skipVideoCaching && ref.mediaType === "video") {
+          nextMap[key] = ref.publicUrl;
+          continue;
+        }
         const existingBlob = blobUrlsRef.current.get(key);
         if (existingBlob) {
           nextMap[key] = existingBlob;
           continue;
         }
-        const res = await resolveAssetPlaybackUrl(ref);
+        const res = await resolveAssetPlaybackUrl(ref, { skipVideoCaching });
         if (!active) {
           if (res.isBlob) URL.revokeObjectURL(res.url);
           return;
@@ -1539,17 +1604,19 @@ export function PlayerClient() {
     return () => window.removeEventListener("resize", measure);
   }, [activeVideoContentKey]);
 
-  // One-Shot Static Ambilight Color Sample (ZERO ongoing GPU-to-CPU frame readback!).
-  // Draws a single 48x27 color matte ONCE when a new video loads its first frame so
-  // hardware H.264/HEVC decoders NEVER stall or drift out of lip-sync during playback!
+  // Bright-Frame Luminance-Verified One-Shot Ambilight (Desktop uncropped letterbox ONLY).
+  // Skips Frame 0 black fade-ins (samples once when average pixel luminance > 35) and is
+  // completely disabled on native Smart TV browsers & full-height cover videos so Windows
+  // DirectComposition & Smart TV AVPlay hardware overlays stay 100% razor-sharp!
   const effectiveStageBackdrop = manifest?.playlist?.stageBackdrop ?? "ambient_blur";
-  const effectiveMediaFitMode = manifest?.playlist?.mediaFitMode ?? "ambient_fit";
+  const effectiveMediaFitMode = manifest?.playlist?.mediaFitMode ?? "smart_fill";
 
   const sampleStaticVideoAmbilight = useCallback(
-    (video: HTMLVideoElement | null) => {
+    (video: HTMLVideoElement | null, contentKey: string) => {
       if (
+        isTvBrowserState ||
         effectiveStageBackdrop !== "ambient_blur" ||
-        effectiveMediaFitMode === "edge_cover"
+        ambilightSampledKeyRef.current === contentKey
       ) {
         return;
       }
@@ -1557,17 +1624,119 @@ export function PlayerClient() {
       if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0) {
         return;
       }
-      const ctx = canvas.getContext("2d", { willReadFrequently: false });
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return;
       try {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        setAmbilightActive(true);
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let lumaSum = 0;
+        const count = pixels.length / 4;
+        for (let i = 0; i < pixels.length; i += 4) {
+          lumaSum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+        }
+        const avgLuma = count > 0 ? lumaSum / count : 0;
+        if (avgLuma >= 35) {
+          ambilightSampledKeyRef.current = contentKey;
+          setAmbilightActive(true);
+        } else {
+          // Frame 0 black fade-in detected — keep bright matte instead of dark bars!
+          setAmbilightActive(false);
+        }
       } catch {
         setAmbilightActive(false);
       }
     },
-    [effectiveStageBackdrop, effectiveMediaFitMode]
+    [effectiveStageBackdrop, isTvBrowserState]
   );
+
+  // Self-Healing Video Playback Watchdog (Samsung Tizen, LG webOS, Hisense, Sony & Mini PCs):
+  // If any specific video hangs on a black frame or decoder stall without firing `ended`/`error`,
+  // tries 1 clean in-place reload at 8s stuck, and auto-skips to the next slide at 14s so ONE
+  // bad/stalled clip can NEVER freeze or crash an unattended showroom display!
+  useEffect(() => {
+    if (!activeVideoContentKey || videoManualPaused) return;
+
+    let lastTime = -1;
+    let stuckTicks = 0;
+    let recoveredOnce = false;
+    let elapsedTicks = 0;
+    const maxPlaySeconds = Math.max(
+      (currentItem?.durationSeconds || 60) * 2.5,
+      360
+    );
+
+    const watchdog = setInterval(() => {
+      const video = activeVideoRef.current;
+      if (!video) return;
+      elapsedTicks += 1;
+
+      // Hard safety ceiling for multi-item playlists (corrupt MP4 duration guard)
+      if (activeItems.length > 1 && elapsedTicks * 3 > maxPlaySeconds) {
+        setVideoManualPaused(false);
+        setCurrentIndex((prev) => (prev + 1) % Math.max(1, activeItems.length));
+        return;
+      }
+
+      const ct = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const isProgressing = !video.paused && video.readyState >= 2 && ct > lastTime + 0.05;
+
+      if (isProgressing) {
+        lastTime = ct;
+        stuckTicks = 0;
+        return;
+      }
+
+      stuckTicks += 1;
+
+      // ~9s stuck: try one clean in-place decoder nudge/reload
+      if (stuckTicks === 3 && !recoveredOnce) {
+        recoveredOnce = true;
+        try {
+          const resumeAt = ct > 0.5 ? ct : 0;
+          video.load();
+          if (resumeAt > 0) {
+            video.currentTime = resumeAt;
+          }
+          void video.play().catch(() => { });
+        } catch {
+          // Proceed to auto-skip on next check if recovery throws
+        }
+        return;
+      }
+
+      // ~15s stuck: release hung hardware decoder & advance smoothly to next slide
+      if (stuckTicks >= 5) {
+        try {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+        } catch {
+          // Ignore older TV cleanup errors
+        }
+        setVideoManualPaused(false);
+        if (activeItems.length > 1) {
+          setCurrentIndex((prev) => (prev + 1) % activeItems.length);
+        } else {
+          // Single-video loop: re-trigger fresh play attempt cleanly
+          stuckTicks = 0;
+          recoveredOnce = false;
+          if (currentPlaybackUrl) {
+            video.src = currentPlaybackUrl;
+            video.load();
+            void video.play().catch(() => { });
+          }
+        }
+      }
+    }, 3000);
+
+    return () => clearInterval(watchdog);
+  }, [
+    activeVideoContentKey,
+    videoManualPaused,
+    activeItems.length,
+    currentItem?.durationSeconds,
+    currentPlaybackUrl,
+  ]);
 
   // Buffer-Ready (`canplay`) Synced Autoplay on ONE persistent <video> node:
   // 1. Reusing one DOM node prevents Smart TV browsers from flashing "FULLSCREEN [X]" overlays.
@@ -1906,9 +2075,34 @@ export function PlayerClient() {
     };
   }, [deviceToken, currentItem, demoMode, manifest?.playlist?.id]);
 
+  // Synchronized Multi-TV Showroom Playback ("Sync-Lock Mode"):
+  // When enabled on the playlist, locks side-by-side showroom TVs to the exact same slide
+  // and second using deterministic UTC cycle modulo math!
+  const isSyncLocked = Boolean(
+    !demoMode &&
+      manifest?.playlist?.sidebarConfig?.syncPlayback &&
+      activeItems.length > 1
+  );
+
+  useEffect(() => {
+    if (!isSyncLocked) return;
+
+    const alignToClock = () => {
+      const serverNow = Date.now() + serverClockOffsetRef.current;
+      const cursor = computeSyncedPlaybackCursor(activeItems, serverNow);
+      setCurrentIndex((prev) =>
+        prev === cursor.slideIndex ? prev : cursor.slideIndex
+      );
+    };
+
+    alignToClock();
+    const timer = setInterval(alignToClock, 2000);
+    return () => clearInterval(timer);
+  }, [isSyncLocked, activeItems]);
+
   // Advance timer for images and Quick Posts (videos advance via onEnded)
   useEffect(() => {
-    if (!currentItem) return;
+    if (!currentItem || isSyncLocked) return;
     if (
       currentItem.kind === "media_asset" &&
       currentItem.mediaType === "video"
@@ -1920,7 +2114,7 @@ export function PlayerClient() {
       setCurrentIndex((prev) => (prev + 1) % Math.max(1, activeItems.length));
     }, ms);
     return () => clearTimeout(t);
-  }, [currentItem, activeItems.length]);
+  }, [currentItem, activeItems.length, isSyncLocked]);
 
   const isPairingScreen = !deviceToken && !demoMode;
   const pairingCodeChars = (pairingCode || "------").slice(0, 6).split("");
@@ -1980,6 +2174,20 @@ export function PlayerClient() {
     isStandby &&
     !standbyBypass &&
     Boolean(manifest?.branch);
+
+  // 24/7 Unattended Memory Hygiene: after 6+ hours of continuous signage playback,
+  // perform one clean page refresh ONLY while closed in Eco-Standby so Smart TV browsers
+  // (Samsung Tizen, LG webOS, Hisense) begin every morning with zero RAM fragmentation.
+  useEffect(() => {
+    if (!isEcoStandby || !deviceToken) return;
+    const uptimeMs =
+      sessionStartedAtRef.current > 0
+        ? Date.now() - sessionStartedAtRef.current
+        : 0;
+    if (uptimeMs >= 6 * 60 * 60 * 1000) {
+      window.location.reload();
+    }
+  }, [isEcoStandby, deviceToken]);
 
   const mediaFitMode = effectiveMediaFitMode;
   const stageBackdrop = effectiveStageBackdrop;
@@ -2072,33 +2280,39 @@ export function PlayerClient() {
   ) : currentItem.mediaType === "video" ? (
     (() => {
       const cachedSlotUrl = currentMediaKey ? slotUrls[currentMediaKey] : undefined;
-      // Wait up to ~40ms (250ms max ceiling) for local flash Cache Storage lookup BEFORE
-      // mounting <video> with remote R2 HTTPS so reloads & post-Promo transitions boot
-      // straight from instant local blob: cache with ZERO 1-minute network re-download!
-      const isCacheLookupReady = Boolean(
-        cachedSlotUrl || (currentMediaKey && hydratedMediaKey === currentMediaKey)
-      );
-      const videoSrc = cachedSlotUrl || currentItem.publicUrl;
+      // Native Smart TV browsers stream directly from Cloudflare R2 ($0 egress, <12 MB RAM)
+      // with zero local-cache lookup delay; Mini PCs wait up to ~40ms for local flash blob:.
+      const isCacheLookupReady = tvProfile.streamVideosDirect
+        ? true
+        : Boolean(
+            cachedSlotUrl || (currentMediaKey && hydratedMediaKey === currentMediaKey)
+          );
+      const videoSrc = tvProfile.streamVideosDirect
+        ? currentItem.publicUrl
+        : cachedSlotUrl || currentItem.publicUrl;
       const videoContentKey = `${currentItem.assetId}:${currentItem.sha256Checksum}`;
       const allowCors =
         corsFallbackKey !== videoContentKey &&
         shouldUseVideoCrossOrigin(
           videoSrc,
-          typeof window !== "undefined" ? window.location.origin : undefined
+          typeof window !== "undefined" ? window.location.origin : undefined,
+          undefined,
+          tvProfile.isTvBrowser
         );
       const itemFitOverride = currentItem.displayFitMode;
-      const isEdgeCover =
-        itemFitOverride === "edge_cover" ||
-        (itemFitOverride !== "ambient_blur" &&
-          itemFitOverride !== "showroom_light" &&
-          mediaFitMode === "edge_cover");
+      const videoFit = resolveVideoObjectFit({
+        mediaFitMode,
+        itemFitOverride,
+        stageAspect,
+        videoAspect,
+      });
+      const isFullCover = videoFit === "cover";
       const effectiveVideoBackdrop =
         itemFitOverride === "showroom_light"
           ? "showroom_light"
           : itemFitOverride === "ambient_blur"
             ? "ambient_blur"
             : stageBackdrop;
-      const isStageWiderThanVideo = stageAspect > videoAspect;
       const isFrameReady = videoFrameReadyKey === videoContentKey;
 
       return (
@@ -2106,59 +2320,57 @@ export function PlayerClient() {
           ref={videoStageRef}
           className={`relative flex h-full w-full items-center justify-center overflow-hidden ${stageBackdropClass}`}
         >
-          {/* Live Ambilight Video Glow Canvas (~4 fps, 48x27px): eliminates top/bottom black stripes
-              while preserving 100% of corner logos (Brush & Beyond / Crown) uncropped! */}
-          {!isEdgeCover && effectiveVideoBackdrop === "ambient_blur" && (
-            <>
-              <canvas
-                ref={ambilightCanvasRef}
-                width={48}
-                height={27}
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover blur-3xl saturate-125 brightness-95 transition-opacity duration-500 ${ambilightActive ? "opacity-95" : "opacity-0"
+          {/* Optional Bright-Frame Ambient Backdrop ONLY when uncropped (`contain`) on Desktop/Mini PC
+              (never rendered behind full-height cover videos or on native Smart TVs, preserving
+              native 1:1 DirectComposition & AVPlay hardware video overlay crispness!) */}
+          {!isFullCover &&
+            !tvProfile.isTvBrowser &&
+            effectiveVideoBackdrop === "ambient_blur" && (
+              <>
+                <canvas
+                  ref={ambilightCanvasRef}
+                  width={48}
+                  height={27}
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover blur-2xl saturate-125 brightness-100 transition-opacity duration-500 ${
+                    ambilightActive ? "opacity-85" : "opacity-0"
                   }`}
-              />
-              <div className="pointer-events-none absolute inset-0 bg-white/10" />
-            </>
-          )}
-          {!isEdgeCover && effectiveVideoBackdrop === "crown_navy" && (
+                />
+                <div className="pointer-events-none absolute inset-0 bg-white/15" />
+              </>
+            )}
+          {!isFullCover && effectiveVideoBackdrop === "crown_navy" && (
             <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(56,189,248,0.18),_transparent_52%),radial-gradient(circle_at_bottom,_rgba(251,191,36,0.16),_transparent_52%)]" />
           )}
 
-          {/* Freeze-Frame Handoff Underlay: holds previous video's last frame while incoming video
-              checks local disk cache & decodes Frame 0 so the TV NEVER flashes black */}
-          {videoFreezeFrame && (!isFrameReady || !isCacheLookupReady) && (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={videoFreezeFrame}
-              alt=""
-              aria-hidden="true"
-              className={`pointer-events-none absolute z-[5] ${isEdgeCover
-                ? "inset-0 h-full w-full object-cover"
-                : isStageWiderThanVideo
-                  ? "h-full w-auto max-w-full object-cover"
-                  : "h-auto w-full max-h-full object-cover"
+          {/* Freeze-Frame Handoff Underlay (Desktop/Mini PC only — skipped on Smart TVs for zero GPU overhead) */}
+          {!tvProfile.isTvBrowser &&
+            videoFreezeFrame &&
+            (!isFrameReady || !isCacheLookupReady) && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={videoFreezeFrame}
+                alt=""
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 z-[5] h-full w-full ${
+                  isFullCover ? "object-cover" : "object-contain"
                 }`}
-              style={isEdgeCover ? undefined : { aspectRatio: String(videoAspect) }}
-            />
-          )}
+              />
+            )}
 
-          {/* Single Persistent Shrink-Wrapped <video> Node:
-              Reusing one <video> element across consecutive videos prevents Smart TV browsers
-              from flashing a "FULLSCREEN [X]" overlay on every playlist transition! */}
+          {/* Single Persistent Hardware-Overlay <video> Node:
+              Direct h-full w-full + translateZ(0) with zero box-shadow/opacity-transition barriers
+              lets Windows Chrome/Edge promote <video> to a native 1:1 DirectComposition overlay
+              and lets Samsung Tizen / LG webOS / Hisense use native AVPlay hardware decoding! */}
           {isCacheLookupReady && (
             <video
               ref={activeVideoRef}
               key={allowCors ? "persistent-stage-video-cors" : "persistent-stage-video-plain"}
               src={videoSrc}
-              style={isEdgeCover ? undefined : { aspectRatio: String(videoAspect) }}
-              className={`relative z-10 transition-opacity duration-200 ${isFrameReady || !videoFreezeFrame ? "opacity-100" : "opacity-0"
-                } ${isEdgeCover
-                  ? "h-full w-full object-cover"
-                  : isStageWiderThanVideo
-                    ? "h-full w-auto max-w-full object-cover shadow-[0_18px_50px_rgba(15,23,42,0.22)]"
-                    : "h-auto w-full max-h-full object-cover shadow-[0_18px_50px_rgba(15,23,42,0.22)]"
-                }`}
+              style={{ transform: "translateZ(0)" }}
+              className={`relative z-10 h-full w-full ${
+                isFullCover ? "object-cover" : "object-contain"
+              }`}
               autoPlay
               muted={isMuted || audioBlocked}
               playsInline
@@ -2174,10 +2386,40 @@ export function PlayerClient() {
                 if (v.videoWidth > 0 && v.videoHeight > 0) {
                   setVideoAspect(v.videoWidth / v.videoHeight);
                 }
+                if (isSyncLocked && Number.isFinite(v.duration) && v.duration > 3) {
+                  const cursor = computeSyncedPlaybackCursor(
+                    activeItems,
+                    Date.now() + serverClockOffsetRef.current
+                  );
+                  if (
+                    cursor.offsetSeconds > 1.5 &&
+                    cursor.offsetSeconds < v.duration - 1.5 &&
+                    Math.abs(v.currentTime - cursor.offsetSeconds) > 1.5
+                  ) {
+                    try {
+                      v.currentTime = cursor.offsetSeconds;
+                    } catch {
+                      // Ignore seek errors on older TV engines
+                    }
+                  }
+                }
               }}
               onLoadedData={(e) => {
                 setVideoFrameReadyKey(videoContentKey);
-                sampleStaticVideoAmbilight(e.currentTarget);
+                if (!isFullCover) {
+                  sampleStaticVideoAmbilight(e.currentTarget, videoContentKey);
+                }
+              }}
+              onTimeUpdate={(e) => {
+                // If Frame 0 was a black fade-in, sample once at t >= 1.5s for bright ambient backdrop
+                if (
+                  !isFullCover &&
+                  !tvProfile.isTvBrowser &&
+                  ambilightSampledKeyRef.current !== videoContentKey &&
+                  e.currentTarget.currentTime >= 1.5
+                ) {
+                  sampleStaticVideoAmbilight(e.currentTarget, videoContentKey);
+                }
               }}
               onCanPlay={(e) => {
                 if (!videoManualPaused && e.currentTarget.paused) {

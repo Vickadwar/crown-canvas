@@ -21,7 +21,7 @@ describe("video-compressor plan", () => {
     assert.equal(plan.shouldCompress, false);
   });
 
-  it("targets crisp bandwidth-saving 1080p <=26 MB output for a 332 MB 2-minute showroom video", () => {
+  it("targets broadcast-crisp 1080p <=36 MB output for a 332 MB 2-minute showroom video", () => {
     const plan = computeVideoCompressionPlan({
       fileSizeBytes: 332 * 1024 * 1024,
       durationSeconds: 120,
@@ -35,8 +35,8 @@ describe("video-compressor plan", () => {
     assert.equal(plan.targetWidth, 1920);
     assert.equal(plan.targetHeight, 1080);
     assert.equal(plan.audioBitrate, 128_000);
-    assert.ok(plan.videoBitrate >= 1_350_000 && plan.videoBitrate <= 2_000_000);
-    assert.ok(plan.estimatedOutputMb <= 26);
+    assert.ok(plan.videoBitrate >= 1_800_000 && plan.videoBitrate <= 4_200_000);
+    assert.ok(plan.estimatedOutputMb <= 36);
   });
 
   it("preserves portrait 9:16 orientation with even H.264 dimensions", () => {

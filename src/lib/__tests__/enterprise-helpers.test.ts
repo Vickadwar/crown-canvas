@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeScreenHealth,
+  detectOpenHoursOfflineIncidents,
   evaluateOperatingStatus,
   isWithinOperatingHours,
   STANDARD_RETAIL_SCHEDULE,
@@ -171,4 +172,69 @@ test("inspectVideoForAndroidTv flags WebM and >48MB files while passing compact 
     size: 60 * 1024 * 1024,
   });
   assert.equal(huge.tvReady, false);
+});
+
+test("detectOpenHoursOfflineIncidents flags offline displays during open showroom hours and ignores closed Eco-Standby", () => {
+  const branches = [
+    {
+      id: "br-nbo",
+      name: "Nairobi Likoni Rd",
+      countryId: "ke",
+      openingTime: "08:00",
+      closingTime: "18:00",
+      operatingSchedule: STANDARD_RETAIL_SCHEDULE,
+    },
+  ];
+  const countries = [{ id: "ke", code: "KE", timezone: "Africa/Nairobi" }];
+
+  // Monday 2026-11-23 11:00 EAT (08:00Z) -> Showroom is OPEN (08:00-18:00)
+  const mondayOpenMs = Date.parse("2026-11-23T08:00:00Z");
+  const screens = [
+    {
+      id: "scr-offline",
+      name: "Entrance Sony TV",
+      branchId: "br-nbo",
+      isActive: true,
+      isOnline: false,
+      lastHeartbeatAt: new Date(mondayOpenMs - 25 * 60 * 1000), // 25m offline
+    },
+    {
+      id: "scr-online",
+      name: "Counter Samsung TV",
+      branchId: "br-nbo",
+      isActive: true,
+      isOnline: true,
+      lastHeartbeatAt: new Date(mondayOpenMs - 20 * 1000), // 20s ago
+    },
+    {
+      id: "scr-paused",
+      name: "Maintenance TV",
+      branchId: "br-nbo",
+      isActive: false,
+      isOnline: false,
+      lastHeartbeatAt: new Date(mondayOpenMs - 120 * 60 * 1000),
+    },
+  ];
+
+  const openIncidents = detectOpenHoursOfflineIncidents({
+    screens,
+    branches,
+    countries,
+    nowMs: mondayOpenMs,
+    minOfflineMinutes: 15,
+  });
+  assert.equal(openIncidents.length, 1);
+  assert.equal(openIncidents[0].screenId, "scr-offline");
+  assert.equal(openIncidents[0].offlineMinutes, 25);
+
+  // Sunday 2026-11-29 11:00 EAT (08:00Z) -> Showroom is CLOSED -> ZERO false alerts!
+  const sundayClosedMs = Date.parse("2026-11-29T08:00:00Z");
+  const closedIncidents = detectOpenHoursOfflineIncidents({
+    screens,
+    branches,
+    countries,
+    nowMs: sundayClosedMs,
+    minOfflineMinutes: 15,
+  });
+  assert.equal(closedIncidents.length, 0);
 });
