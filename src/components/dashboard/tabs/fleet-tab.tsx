@@ -23,6 +23,7 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Trash2,
@@ -398,7 +399,7 @@ export function FleetTab({
 
   async function handleSendCommand(
     screenId: string,
-    command: "reload" | "clear_cache" | "identify" | "screenshot"
+    command: "reload" | "restart_player" | "clear_cache" | "identify" | "screenshot"
   ) {
     const res = await fetch(`/api/screens/${screenId}`, {
       method: "POST",
@@ -1495,12 +1496,22 @@ export function FleetTab({
                           <Button
                             size="icon-xs"
                             variant="ghost"
-                            title="Reload Display (Keeps Fullscreen)"
+                            title="Soft Reload Playlist (Keeps Fullscreen)"
                             onClick={() =>
                               void handleSendCommand(scr.id, "reload")
                             }
                           >
                             <RefreshCw className="size-3.5 text-zinc-600" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            title="Hard Restart Player App (Forces Latest Build & Clears Stuck SW Cache)"
+                            onClick={() =>
+                              void handleSendCommand(scr.id, "restart_player")
+                            }
+                          >
+                            <Power className="size-3.5 text-amber-600" />
                           </Button>
                           <Button
                             size="icon-xs"
@@ -1689,6 +1700,17 @@ export function FleetTab({
                       onClick={() => void handleSendCommand(scr.id, "reload")}
                     >
                       Reload
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      title="Hard-restarts the player bundle & flushes stale Service Worker caches"
+                      onClick={() =>
+                        void handleSendCommand(scr.id, "restart_player")
+                      }
+                    >
+                      <Power className="size-3 text-amber-600" />
+                      Hard Restart
                     </Button>
                     <Button
                       size="xs"

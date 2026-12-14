@@ -42,8 +42,8 @@ export interface VideoCompressionResult {
 }
 
 const DEFAULT_MAX_UPLOAD_BYTES = 46 * 1024 * 1024; // 46 MB ceiling (keeps TV local caches fast)
-const AUTO_FIT_TARGET_BYTES = 34 * 1024 * 1024; // 34 MB sharp 1080p signage budget
-const HIGH_1080P_TARGET_BYTES = 44 * 1024 * 1024; // 44 MB broadcast-grade hero promos
+const AUTO_FIT_TARGET_BYTES = 28 * 1024 * 1024; // 28 MB Universal Smart TV + Mini PC budget
+const HIGH_1080P_TARGET_BYTES = 42 * 1024 * 1024; // 42 MB high-bitrate hero promos (Mini PC)
 const BALANCED_720P_TARGET_BYTES = 16 * 1024 * 1024; // 16 MB compact TV clips
 const COMPACT_PASSTHROUGH_BYTES = 8 * 1024 * 1024; // Only truly tiny <=8 MB MP4s skip broadcast normalization
 
@@ -144,13 +144,13 @@ export function computeVideoCompressionPlan(params: {
   const rawVideoBps = Math.floor(totalBudgetBps - audioBitrate);
 
   let minVideoBps = 550_000;
-  let maxVideoBps = 4_200_000; // Broadcast-crisp 1080p clarity on 55"-65" showroom TVs
+  let maxVideoBps = 2_800_000; // Sweet-spot 2.8 Mbps 1080p Main L4.0: sharp on 65" Sony TVs & crash-free on Samsung Tizen!
   if (preset === "high_1080p") {
     minVideoBps = 1_200_000;
-    maxVideoBps = 6_000_000;
+    maxVideoBps = 5_500_000;
   } else if (preset === "balanced_720p") {
     minVideoBps = 450_000;
-    maxVideoBps = 1_600_000;
+    maxVideoBps = 1_400_000;
   }
 
   const videoBitrate = Math.max(minVideoBps, Math.min(maxVideoBps, rawVideoBps));

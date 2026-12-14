@@ -187,6 +187,14 @@ export async function syncMediaAssetsToDisk(
       isCacheableCloudAsset(asset) &&
       !(skipVideos && asset.mediaType === "video")
   );
+  // Progressive multi-video ordering: cache lightweight images/audio/newsletters FIRST,
+  // then trickle large videos 1-by-1 with gentle breathing gaps so 20-50+ video playlists
+  // start playing immediately without saturating showroom Wi-Fi or Mini PC memory!
+  downloadable.sort((a, b) => {
+    const aVid = a.mediaType === "video" ? 1 : 0;
+    const bVid = b.mediaType === "video" ? 1 : 0;
+    return aVid - bVid;
+  });
 
   const persisted = await requestPersistentPlayerStorage();
 
@@ -370,6 +378,10 @@ export async function syncMediaAssetsToDisk(
         await downloadPromise;
       } finally {
         inFlightDownloads.delete(cacheKey);
+      }
+      // Gentle breathing yield between large video downloads so active playback stays silky smooth
+      if (asset.mediaType === "video") {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
       }
     } else {
       // Touch cachedAt so active playlist/promo assets stay hot in LRU cache

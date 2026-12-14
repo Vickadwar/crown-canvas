@@ -130,6 +130,21 @@ export function MultiZoneFrame({
 }: MultiZoneFrameProps) {
   const [weather, setWeather] = useState<EastAfricaWeather | null>(null);
   const [productIndex, setProductIndex] = useState(0);
+  const [partnerRibbonStep, setPartnerRibbonStep] = useState(0);
+
+  const activePartnerLogos = useMemo(
+    () => partnerLogos.filter((p) => Boolean(p.logoUrl)),
+    [partnerLogos]
+  );
+
+  // Rotate partner logos cleanly 3 at a time in the lower broadcast dock when >3 exist
+  useEffect(() => {
+    if (activePartnerLogos.length <= 3) return;
+    const t = setInterval(() => {
+      setPartnerRibbonStep((prev) => prev + 1);
+    }, 6500);
+    return () => clearInterval(t);
+  }, [activePartnerLogos.length]);
 
   const products = useMemo(
     () => (showcaseProducts !== undefined ? showcaseProducts : CROWN_PRODUCT_SHOWCASE),
@@ -388,205 +403,249 @@ export function MultiZoneFrame({
     "--u": "min(1vw, 1.7778vh)",
   } as CSSProperties;
 
-  // Landscape (16:9 / 4K / Ultrawide / 720p / Windows DPI-Scaled HDMI TVs)
-  // Unified locked-16:9 broadcast scale (--u) + sleek 19% flat-composited sidebar
+  const showRibbonPartners =
+    partnerTickerMode !== "hidden" &&
+    partnerTickerMode !== "inline_scroll" &&
+    activePartnerLogos.length > 0;
+  const visibleRibbonPartners: TickerPartnerLogo[] = (() => {
+    const count = activePartnerLogos.length;
+    if (count <= 3) return activePartnerLogos;
+    const start = (partnerRibbonStep * 3) % count;
+    return [
+      activePartnerLogos[start],
+      activePartnerLogos[(start + 1) % count],
+      activePartnerLogos[(start + 2) % count],
+    ];
+  })();
+
+  // Landscape True 16:9 L-Bar Broadcast Frame (100u x 56.25u):
+  // - Main Video Stage = EXACT 16:9 (81u x 45.5625u) -> 0% cropped logos & 0% dark top/bottom bars!
+  // - Lower Broadcast Dock (81u x ~10.69u) = Showroom Weather + Partner Logos Strip + Running Ticker!
+  // - Right Sidebar (19u x 56.25u) = Compact Clock + Taller Upright Product Showcase + Crisp Vector QR!
   return (
     <div
       style={broadcastScaleStyle}
       className={`flex h-screen w-screen flex-col overflow-hidden ${overscanFrameClass || "bg-white"} text-zinc-950`}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-        {/* Top Split Area: 81% Primary Broadcast Stage + Sleek 19% Crisp Flat Sidebar */}
-        <div
-          className={`flex min-h-0 flex-1 ${sidebarSide === "left" ? "flex-row-reverse" : "flex-row"
-            }`}
-        >
-          {/* Main Primary Stage */}
-          <div className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-[#f4f6fa]">
+      <div
+        className={`flex min-h-0 flex-1 overflow-hidden bg-white ${
+          sidebarSide === "left" ? "flex-row-reverse" : "flex-row"
+        }`}
+      >
+        {/* LEFT 81% BROADCAST COLUMN: Exact 16:9 Stage + Sleek 2-Row Lower Broadcast Dock */}
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {/* 1. EXACT 16:9 PRIMARY STAGE (81u wide x 45.5625u tall -> 1.7778:1 exact match!) */}
+          <div className="relative h-[calc(45.5625*var(--u))] w-full shrink-0 overflow-hidden bg-[#f4f6fa]">
             {children}
           </div>
 
-          {/* Sleek 19% Proportional Broadcast Sidebar: razor-sharp flat compositing across
-              Windows DPI-scaled Sony HDMI TVs, 1366x768 PCs, Smart TV browsers & 4K */}
-          <aside
-            className={`flex h-full min-h-0 w-[calc(19*var(--u))] shrink-0 flex-col gap-[calc(0.55*var(--u))] p-[calc(0.65*var(--u))] antialiased ${sidebarSide === "left" ? "border-r" : "border-l"
-              } ${theme.asideBg}`}
-          >
-            {/* 1. Compact Broadcast Clock, Location & Weather Card */}
-            {(showClock || showWeather) && (
-              <div
-                className={`shrink-0 rounded-[calc(0.75*var(--u))] border p-[calc(0.65*var(--u))] ${theme.cardBg}`}
-              >
-                <div className="flex items-center justify-between gap-[calc(0.35*var(--u))]">
-                  <p className="flex min-w-0 items-center gap-[calc(0.28*var(--u))] text-[calc(0.72*var(--u))] font-semibold leading-tight">
-                    <MapPin className="size-[calc(0.78*var(--u))] shrink-0 text-amber-500" />
-                    <span className="truncate">{locationLabel}</span>
-                  </p>
-                  <span className="shrink-0 rounded-full border border-current/20 px-[calc(0.35*var(--u))] py-[calc(0.08*var(--u))] font-mono text-[calc(0.56*var(--u))] font-bold uppercase opacity-80">
+          {/* 2. LOWER BROADCAST DOCK (~10.6875u tall): Showroom Weather + Partner Logos + Ticker */}
+          <div className="flex min-h-0 flex-1 flex-col border-t border-zinc-200 bg-white antialiased">
+            {/* Upper Showroom Context & Partner Logo Ribbon (~6.2u tall) */}
+            <div className="flex min-h-0 flex-1 items-center justify-between gap-[calc(1*var(--u))] bg-gradient-to-r from-[#fafbfd] via-white to-[#fafbfd] px-[calc(1*var(--u))]">
+              <div className="flex min-w-0 items-center gap-[calc(0.9*var(--u))]">
+                <div className="flex min-w-0 items-center gap-[calc(0.35*var(--u))] rounded-[calc(0.5*var(--u))] border border-zinc-200/90 bg-white px-[calc(0.65*var(--u))] py-[calc(0.3*var(--u))]">
+                  <MapPin className="size-[calc(0.95*var(--u))] shrink-0 text-amber-500" />
+                  <span className="truncate text-[calc(0.88*var(--u))] font-bold text-zinc-900">
+                    {locationLabel}
+                  </span>
+                  <span className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-[calc(0.38*var(--u))] py-[calc(0.06*var(--u))] font-mono text-[calc(0.62*var(--u))] font-bold text-zinc-600">
                     {countryCode}
                   </span>
                 </div>
 
-                {showClock && (
-                  <div className="mt-[calc(0.32*var(--u))] flex items-baseline justify-between gap-[calc(0.35*var(--u))]">
-                    <p className="font-mono text-[calc(1.55*var(--u))] font-black tabular-nums leading-none tracking-tight">
-                      {clockText}
-                    </p>
-                    <p className={`truncate text-[calc(0.62*var(--u))] font-medium ${theme.mutedInk}`}>
-                      {dateText}
-                    </p>
-                  </div>
-                )}
-
                 {showWeather && (
-                  <div className="mt-[calc(0.36*var(--u))] flex items-center justify-between gap-[calc(0.3*var(--u))] border-t border-current/10 pt-[calc(0.32*var(--u))] text-[calc(0.62*var(--u))] leading-tight">
-                    <div className="flex min-w-0 items-center gap-[calc(0.25*var(--u))]">
-                      <CloudSun className="size-[calc(0.76*var(--u))] shrink-0 text-amber-500" />
-                      <span className="font-bold tabular-nums">
-                        {weather ? `${weather.temperatureC}°C` : "24°C"}
-                      </span>
-                      <span className={`truncate ${theme.mutedInk}`}>
-                        {weather?.condition || "Partly Cloudy"}
-                      </span>
-                    </div>
-                    <div
-                      className={`flex shrink-0 items-center gap-[calc(0.35*var(--u))] text-[calc(0.56*var(--u))] ${theme.mutedInk}`}
-                    >
-                      <span className="flex items-center gap-[calc(0.14*var(--u))]">
-                        <Droplets className="size-[calc(0.64*var(--u))] text-sky-500" />
-                        {weather?.humidityPercent ?? 58}%
-                      </span>
-                      <span className="flex items-center gap-[calc(0.14*var(--u))]">
-                        <Wind className="size-[calc(0.64*var(--u))] text-emerald-500" />
-                        {weather?.windKmh ?? 12}
-                      </span>
-                    </div>
+                  <div className="flex shrink-0 items-center gap-[calc(0.65*var(--u))] text-[calc(0.82*var(--u))] text-zinc-700">
+                    <span className="flex items-center gap-[calc(0.3*var(--u))] font-extrabold tabular-nums text-zinc-950">
+                      <CloudSun className="size-[calc(1.05*var(--u))] text-amber-500" />
+                      {weather ? `${weather.temperatureC}°C` : "24°C"}
+                    </span>
+                    <span className="hidden truncate text-zinc-500 sm:inline">
+                      {weather?.condition || "Partly Cloudy"}
+                    </span>
+                    <span className="flex items-center gap-[calc(0.2*var(--u))] text-[calc(0.72*var(--u))] text-zinc-500">
+                      <Droplets className="size-[calc(0.8*var(--u))] text-sky-500" />
+                      {weather?.humidityPercent ?? 58}%
+                    </span>
+                    <span className="flex items-center gap-[calc(0.2*var(--u))] text-[calc(0.72*var(--u))] text-zinc-500">
+                      <Wind className="size-[calc(0.8*var(--u))] text-emerald-500" />
+                      {weather?.windKmh ?? 12} km/h
+                    </span>
                   </div>
                 )}
               </div>
-            )}
 
-            {/* 2. Flat-Composited Upright Product Showcase Stage (Zero Blur/Drop-Shadow Softening) */}
-            {currentProduct && (
-              <div
-                className={`relative flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-[calc(0.75*var(--u))] border p-[calc(0.72*var(--u))] ${theme.stageBg}`}
-              >
-                {/* Badge Header Pill */}
-                <div className="relative z-10 flex shrink-0 items-center justify-between">
-                  <span
-                    key={`cat-${currentProduct.id}`}
-                    className={`animate-crown-slide inline-flex max-w-full items-center gap-[calc(0.3*var(--u))] truncate rounded-full border px-[calc(0.45*var(--u))] py-[calc(0.14*var(--u))] text-[calc(0.56*var(--u))] font-bold uppercase tracking-wider ${theme.badgeBg}`}
-                  >
-                    <span className="size-[calc(0.32*var(--u))] shrink-0 rounded-full bg-amber-500" />
-                    <span className="truncate">{currentProduct.category}</span>
-                  </span>
+              {/* Spacious Rotating Official Partner Logos (or Currency/Brand Pill) */}
+              {showRibbonPartners ? (
+                <div
+                  key={`ribbon-${visibleRibbonPartners.map((p) => p.id).join("-")}`}
+                  className="animate-crown-slide flex shrink-0 items-center gap-[calc(0.6*var(--u))]"
+                >
+                  {visibleRibbonPartners.map((partner) => (
+                    <div
+                      key={partner.id}
+                      title={partner.name}
+                      className="flex h-[calc(3.4*var(--u))] items-center justify-center rounded-[calc(0.5*var(--u))] border border-zinc-200/90 bg-white px-[calc(0.75*var(--u))]"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={partner.logoUrl}
+                        alt={partner.name}
+                        className="h-[calc(2.45*var(--u))] w-auto max-w-[calc(9.5*var(--u))] object-contain"
+                      />
+                    </div>
+                  ))}
                 </div>
+              ) : (
+                <span className="shrink-0 rounded-full border border-zinc-200 bg-white px-[calc(0.75*var(--u))] py-[calc(0.25*var(--u))] text-[calc(0.74*var(--u))] font-semibold text-zinc-600">
+                  {dateText} • {currencyCode}
+                </span>
+              )}
+            </div>
 
-                {/* Unobstructed Crisp Upright Product Packshot (Maximum Vertical Breathing Room) */}
-                <div className="relative my-[calc(0.32*var(--u))] flex min-h-0 flex-1 items-center justify-center overflow-hidden p-[calc(0.2*var(--u))]">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    key={`hero-${currentProduct.id}`}
-                    src={currentProduct.imageUrl}
-                    alt={currentProduct.name}
-                    style={{ imageRendering: "auto" }}
-                    className="animate-crown-slide relative z-10 max-h-[96%] max-w-[94%] h-auto w-auto object-contain object-center"
+            {/* Full-Width Crisp Bottom Running Tagline Ticker */}
+            <TickerBar
+              messages={tickerContent}
+              partnerLogos={partnerLogos}
+              partnerMode={
+                partnerTickerMode === "inline_scroll" ? "inline_scroll" : "hidden"
+              }
+            />
+          </div>
+        </div>
+
+        {/* RIGHT 19% FULL-HEIGHT SIDEBAR: Clock + Large Upright Product Packshot + Crisp QR */}
+        <aside
+          className={`flex h-full min-h-0 w-[calc(19*var(--u))] shrink-0 flex-col gap-[calc(0.55*var(--u))] p-[calc(0.65*var(--u))] antialiased ${
+            sidebarSide === "left" ? "border-r" : "border-l"
+          } ${theme.asideBg}`}
+        >
+          {/* 1. Compact Broadcast Clock & Date Card */}
+          {showClock && (
+            <div
+              className={`shrink-0 rounded-[calc(0.75*var(--u))] border px-[calc(0.7*var(--u))] py-[calc(0.6*var(--u))] ${theme.cardBg}`}
+            >
+              <div className="flex items-baseline justify-between gap-[calc(0.35*var(--u))]">
+                <p className="font-mono text-[calc(1.75*var(--u))] font-black tabular-nums leading-none tracking-tight">
+                  {clockText}
+                </p>
+                <p
+                  className={`truncate text-[calc(0.64*var(--u))] font-semibold ${theme.mutedInk}`}
+                >
+                  {dateText}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Flat-Composited Upright Product Showcase Stage (Maximum Vertical Breathing Room!) */}
+          {currentProduct && (
+            <div
+              className={`relative flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-[calc(0.75*var(--u))] border p-[calc(0.72*var(--u))] ${theme.stageBg}`}
+            >
+              <div className="relative z-10 flex shrink-0 items-center justify-between">
+                <span
+                  key={`cat-${currentProduct.id}`}
+                  className={`animate-crown-slide inline-flex max-w-full items-center gap-[calc(0.3*var(--u))] truncate rounded-full border px-[calc(0.45*var(--u))] py-[calc(0.14*var(--u))] text-[calc(0.56*var(--u))] font-bold uppercase tracking-wider ${theme.badgeBg}`}
+                >
+                  <span className="size-[calc(0.32*var(--u))] shrink-0 rounded-full bg-amber-500" />
+                  <span className="truncate">{currentProduct.category}</span>
+                </span>
+              </div>
+
+              <div className="relative my-[calc(0.35*var(--u))] flex min-h-0 flex-1 items-center justify-center overflow-hidden p-[calc(0.2*var(--u))]">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  key={`hero-${currentProduct.id}`}
+                  src={currentProduct.imageUrl}
+                  alt={currentProduct.name}
+                  style={{ imageRendering: "auto" }}
+                  className="animate-crown-slide relative z-10 max-h-[96%] max-w-[94%] h-auto w-auto object-contain object-center"
+                />
+              </div>
+
+              <div className="relative z-10 shrink-0 space-y-[calc(0.32*var(--u))]">
+                <div
+                  key={`meta-${currentProduct.id}`}
+                  className="animate-crown-slide"
+                >
+                  <p
+                    className={`truncate text-[calc(0.95*var(--u))] font-extrabold leading-tight tracking-tight ${theme.titleInk}`}
+                  >
+                    {currentProduct.name}
+                  </p>
+                  {currentProduct.tagline && (
+                    <p
+                      className={`mt-[calc(0.14*var(--u))] line-clamp-2 text-[calc(0.66*var(--u))] leading-snug ${theme.mutedInk}`}
+                    >
+                      {currentProduct.tagline}
+                    </p>
+                  )}
+                </div>
+                <div
+                  className={`h-[max(2px,calc(0.18*var(--u)))] w-full overflow-hidden rounded-full ${
+                    isDarkTheme ? "bg-white/15" : "bg-zinc-200/90"
+                  }`}
+                >
+                  <div
+                    key={`bar-${currentProduct.id}`}
+                    className="animate-crown-progress h-full w-full rounded-full bg-gradient-to-r from-[#1e2a6e] via-amber-500 to-amber-400"
+                    style={{
+                      animationDuration: `${slideIntervalMs}ms`,
+                    }}
                   />
                 </div>
-
-                {/* Product Name + Description + Sweep Progress */}
-                <div className="relative z-10 shrink-0 space-y-[calc(0.32*var(--u))]">
-                  <div
-                    key={`meta-${currentProduct.id}`}
-                    className="animate-crown-slide"
-                  >
-                    <p
-                      className={`truncate text-[calc(0.92*var(--u))] font-extrabold leading-tight tracking-tight ${theme.titleInk}`}
-                    >
-                      {currentProduct.name}
-                    </p>
-                    {currentProduct.tagline && (
-                      <p
-                        className={`mt-[calc(0.12*var(--u))] line-clamp-2 text-[calc(0.64*var(--u))] leading-snug ${theme.mutedInk}`}
-                      >
-                        {currentProduct.tagline}
-                      </p>
-                    )}
-                  </div>
-                  <div
-                    className={`h-[max(2px,calc(0.18*var(--u)))] w-full overflow-hidden rounded-full ${isDarkTheme ? "bg-white/15" : "bg-zinc-200/90"
-                      }`}
-                  >
-                    <div
-                      key={`bar-${currentProduct.id}`}
-                      className="animate-crown-progress h-full w-full rounded-full bg-gradient-to-r from-[#1e2a6e] via-amber-500 to-amber-400"
-                      style={{
-                        animationDuration: `${slideIntervalMs}ms`,
-                      }}
-                    />
-                  </div>
-                </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* 3. Proportionally-Locked Crisp Vector QR Card */}
-            {showQr && (
-              <div
-                className={`flex shrink-0 items-center gap-[calc(0.55*var(--u))] rounded-[calc(0.75*var(--u))] border p-[calc(0.58*var(--u))] ${theme.qrCardBg}`}
-              >
-                <div className="size-[calc(5.1*var(--u))] shrink-0 rounded-[calc(0.5*var(--u))] border border-zinc-200 bg-white p-[calc(0.24*var(--u))]">
-                  <QRCodeSVG
-                    value={qrValue}
-                    size={140}
-                    level="H"
-                    marginSize={2}
-                    bgColor="#ffffff"
-                    fgColor="#000000"
-                    className="h-full w-full"
-                    shapeRendering="crispEdges"
-                    imageSettings={
-                      showQrLogo
-                        ? {
+          {/* 3. Proportionally-Locked Crisp Vector QR Card */}
+          {showQr && (
+            <div
+              className={`flex shrink-0 items-center gap-[calc(0.55*var(--u))] rounded-[calc(0.75*var(--u))] border p-[calc(0.58*var(--u))] ${theme.qrCardBg}`}
+            >
+              <div className="size-[calc(5.2*var(--u))] shrink-0 rounded-[calc(0.5*var(--u))] border border-zinc-200 bg-white p-[calc(0.24*var(--u))]">
+                <QRCodeSVG
+                  value={qrValue}
+                  size={140}
+                  level="H"
+                  marginSize={2}
+                  bgColor="#ffffff"
+                  fgColor="#000000"
+                  className="h-full w-full"
+                  shapeRendering="crispEdges"
+                  imageSettings={
+                    showQrLogo
+                      ? {
                           src: CROWN_OFFICIAL_LOGO_URL,
                           height: 30,
                           width: 30,
                           excavate: true,
                         }
-                        : undefined
-                    }
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p
-                    className={`truncate text-[calc(0.7*var(--u))] font-bold leading-tight ${theme.titleInk}`}
-                  >
-                    {qrTitle}
-                  </p>
-                  <p
-                    className={`mt-[calc(0.14*var(--u))] line-clamp-2 text-[calc(0.6*var(--u))] leading-snug ${theme.mutedInk}`}
-                  >
-                    {promoLabel}
-                  </p>
-                  <p
-                    className={`mt-[calc(0.2*var(--u))] truncate font-mono text-[calc(0.54*var(--u))] font-semibold ${theme.linkInk}`}
-                  >
-                    {qrDisplayHost}
-                  </p>
-                </div>
+                      : undefined
+                  }
+                />
               </div>
-            )}
-          </aside>
-        </div>
-
-        {/* Bottom Ticker Zone (Right partner dock aligns pixel-flush with 19% Right Sidebar border) */}
-        <TickerBar
-          messages={tickerContent}
-          partnerLogos={partnerLogos}
-          partnerMode={partnerTickerMode}
-          rightRailWidthClass={
-            sidebarSide === "right" ? "w-[calc(19*var(--u))]" : undefined
-          }
-        />
+              <div className="min-w-0 flex-1">
+                <p
+                  className={`truncate text-[calc(0.72*var(--u))] font-bold leading-tight ${theme.titleInk}`}
+                >
+                  {qrTitle}
+                </p>
+                <p
+                  className={`mt-[calc(0.14*var(--u))] line-clamp-2 text-[calc(0.6*var(--u))] leading-snug ${theme.mutedInk}`}
+                >
+                  {promoLabel}
+                </p>
+                <p
+                  className={`mt-[calc(0.2*var(--u))] truncate font-mono text-[calc(0.54*var(--u))] font-semibold ${theme.linkInk}`}
+                >
+                  {qrDisplayHost}
+                </p>
+              </div>
+            </div>
+          )}
+        </aside>
       </div>
     </div>
   );

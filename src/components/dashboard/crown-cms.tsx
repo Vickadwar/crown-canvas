@@ -896,6 +896,45 @@ export function CrownCms() {
           </div>
         </header>
 
+        {/* Commercial License Expiry / Countdown Banner */}
+        {data?.appLicense?.isBlocked ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-300 bg-rose-50 px-6 py-2.5 text-xs text-rose-950">
+            <span className="flex items-center gap-2 font-semibold">
+              <Shield className="size-4 text-rose-600" />
+              Trial License Expired — Content editing &amp; TV playback are locked until a Production Lifetime Key is activated.
+            </span>
+            <Button
+              size="xs"
+              variant="destructive"
+              onClick={() => setActiveTab("team")}
+            >
+              <KeyRound className="size-3" />
+              Activate Production Key
+            </Button>
+          </div>
+        ) : data?.appLicense?.mode === "trial" &&
+          typeof data.appLicense.daysRemaining === "number" &&
+          data.appLicense.daysRemaining <= 7 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2 text-xs text-amber-950">
+            <span className="flex items-center gap-2">
+              <KeyRound className="size-3.5 text-amber-600" />
+              Trial license expires in{" "}
+              <strong>
+                {data.appLicense.daysRemaining} day
+                {data.appLicense.daysRemaining === 1 ? "" : "s"}
+              </strong>{" "}
+              ({data.appLicense.expiresAt?.slice(0, 10)}). Enter your Production Lifetime Key to prevent interruption.
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setActiveTab("team")}
+            >
+              Upgrade License
+            </Button>
+          </div>
+        ) : null}
+
         {/* Password Expiring Soon Warning Banner */}
         {data?.session?.authenticated &&
           data.session.passwordExpiresInDays !== null &&

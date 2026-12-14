@@ -31,7 +31,41 @@ export class PlayerErrorBoundary extends React.Component<
     return { hasError: true, countdown: 10 };
   }
 
-  componentDidCatch() {
+  componentDidCatch(error: Error) {
+    // Report unhandled React player crash to CMS Diagnostics Telemetry before auto-reloading
+    try {
+      const token =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem("crown_canvas_device_token_v1")
+          : null;
+      if (token) {
+        void fetch("/api/player/diagnostics", {
+          method: "POST",
+          keepalive: true,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            eventType: "react_crash",
+            severity: "critical",
+            platform: typeof navigator !== "undefined" ? navigator.platform : "Browser",
+            userAgent:
+              typeof navigator !== "undefined"
+                ? navigator.userAgent.slice(0, 300)
+                : "",
+            resolution:
+              typeof window !== "undefined"
+                ? `${window.screen.width}x${window.screen.height}`
+                : "",
+            errorMessage: (error?.message || "React render error").slice(0, 400),
+          }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-fatal
+    }
+
     if (this.reloadTimer) clearInterval(this.reloadTimer);
     this.reloadTimer = setInterval(() => {
       this.setState((prev) => {

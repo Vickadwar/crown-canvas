@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ModernSelect } from "@/components/ui/select";
+import { BrowserDiagnosticsPanel } from "../browser-diagnostics-panel";
 import type { ExecutiveReportPayload, OverviewPayload } from "../cms-types";
 
 interface AnalyticsTabProps {
@@ -1298,6 +1299,9 @@ export function AnalyticsTab({ data, onRefresh }: AnalyticsTabProps) {
           </div>
         )}
       </Card>
+
+      {/* Fleet-Wide Browser Crash, OOM & Video Stall Diagnostics Monitor */}
+      <BrowserDiagnosticsPanel />
     </div>
   );
 }

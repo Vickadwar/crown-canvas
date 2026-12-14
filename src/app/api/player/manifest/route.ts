@@ -31,6 +31,7 @@ import {
   partnerLogos,
 } from "@/db";
 import { hashDeviceToken } from "@/lib/security";
+import { getSharedAppLicense } from "@/lib/app-license-store";
 import {
   assembleAtomicPlaybackQueue,
   chunkRecognitionsIntoWallPages,
@@ -770,8 +771,17 @@ export async function GET(request: Request) {
       }
     }
 
+    const appLicense = await getSharedAppLicense(false);
+
     const stablePayload = {
       screenPaused: screen.isActive === false,
+      license: {
+        mode: appLicense.mode,
+        enforcementState: appLicense.enforcementState,
+        isBlocked: appLicense.isBlocked,
+        expiresAt: appLicense.expiresAt,
+        daysRemaining: appLicense.daysRemaining,
+      },
       screen: {
         id: screen.id,
         name: screen.name,

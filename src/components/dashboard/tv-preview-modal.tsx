@@ -267,7 +267,7 @@ export function TvPreviewModal({
     sidebarProfile?.theme === "navy_dark" ||
     sidebarProfile?.theme === "slate_industrial";
   const stageAspect =
-    orientation === "portrait" ? 450 / 560 : hasSidebar ? 1.53 : 16 / 9;
+    orientation === "portrait" ? 450 / 560 : 16 / 9;
 
   return (
     <div

@@ -709,15 +709,15 @@ export function MediaTab({ data, onRefresh }: MediaTabProps) {
                               options={[
                                 {
                                   value: "auto_fit",
-                                  label: "TV Broadcast Safe (30fps CFR • Recommended)",
+                                  label: "Universal Smart TV + Mini PC (1080p • 2.8 Mbps • Recommended)",
                                 },
                                 {
                                   value: "high_1080p",
-                                  label: "High Quality 1080p H.264 (30fps CFR)",
+                                  label: "Hero 1080p (5.5 Mbps • Best for Mini PCs)",
                                 },
                                 {
                                   value: "balanced_720p",
-                                  label: "Compact 720p (Longer Videos)",
+                                  label: "Compact 720p (Long 5+ Min Videos)",
                                 },
                                 {
                                   value: "passthrough",

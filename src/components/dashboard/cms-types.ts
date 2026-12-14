@@ -525,6 +525,10 @@ export interface AppLicenseInfo {
   fullKey: string | null;
   activatedAt: string | null;
   activatedByName: string | null;
+  expiresAt?: string | null;
+  daysRemaining?: number | null;
+  enforcementState?: "lifetime_active" | "trial_active" | "trial_expired";
+  isBlocked?: boolean;
   singleInstanceNotice: string;
 }
 

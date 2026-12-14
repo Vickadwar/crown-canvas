@@ -394,10 +394,10 @@ export function shouldUseVideoCrossOrigin(
  * Resolves crisp hardware-overlay video object-fit (`cover` vs `contain`) for the main stage.
  * - `edge_cover`: always fills 100% edge-to-edge.
  * - `uncropped_fit`: always preserves 100% of frame via `contain`.
- * - `smart_fill` (and default `ambient_fit`): fills 100% height cleanly (`cover`, zero dark
- *   top/bottom bars) when a landscape 16:9 video is within 22% of the landscape split stage
- *   (e.g., 16:9 in our 1.53:1 81% split stage trims only ~7% per side inside TV title-safe area),
- *   while keeping portrait, square, or ultrawide videos uncropped (`contain`).
+ * - `smart_fill` (and default `ambient_fit`): with our True 16:9 L-Bar stage (`stageAspect ≈ 1.778`),
+ *   standard 16:9 videos fill 100.0% natively via `contain` with ZERO cropped corner logos AND
+ *   ZERO top/bottom dark bars! Only uses `cover` when explicitly requested via `edge_cover`,
+ *   preventing corner brand logos from ever being sliced off near the sidebar.
  */
 export function resolveVideoObjectFit(params: {
   mediaFitMode?: string | null;
@@ -419,13 +419,19 @@ export function resolveVideoObjectFit(params: {
   if (mode === "edge_cover") return "cover";
   if (mode === "uncropped_fit") return "contain";
 
-  // Smart Broadcast Fill (`smart_fill` or legacy default `ambient_fit`)
-  const sAspect = Number.isFinite(params.stageAspect) && params.stageAspect > 0 ? params.stageAspect : 1.53;
+  // Smart Broadcast Fill on exact 16:9 L-Bar stage:
+  // When stage and video already match closely (within 6%, e.g., 16:9 in 16:9 L-Bar),
+  // `contain` fills 100% edge-to-edge with 0% logo cropping. If aspect differs modestly
+  // (6%-12% on odd non-16:9 monitors), gentle cover still protects logos; above 12% stays contain!
+  const sAspect = Number.isFinite(params.stageAspect) && params.stageAspect > 0 ? params.stageAspect : 16 / 9;
   const vAspect = Number.isFinite(params.videoAspect) && params.videoAspect > 0 ? params.videoAspect : 16 / 9;
   const bothLandscape = sAspect >= 1.25 && vAspect >= 1.25;
   const relativeDiff = Math.abs(sAspect - vAspect) / Math.max(sAspect, vAspect);
 
-  return bothLandscape && relativeDiff <= 0.22 ? "cover" : "contain";
+  if (bothLandscape && relativeDiff <= 0.06) {
+    return "contain";
+  }
+  return bothLandscape && relativeDiff <= 0.12 ? "cover" : "contain";
 }
 
 // ---------------------------------------------------------------------------

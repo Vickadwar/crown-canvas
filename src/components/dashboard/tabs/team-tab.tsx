@@ -124,6 +124,11 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
     "trial" | "oem_lifetime"
   >(licenseState.mode);
   const [oemKeyInput, setOemKeyInput] = useState("");
+  const [trialExpiryInput, setTrialExpiryInput] = useState(() =>
+    licenseState.expiresAt
+      ? licenseState.expiresAt.slice(0, 10)
+      : new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10)
+  );
   const [showFullLicenseKey, setShowFullLicenseKey] = useState(false);
   const [savingLicense, setSavingLicense] = useState(false);
 
@@ -570,14 +575,22 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
   async function handleSaveLicense(e: React.FormEvent) {
     e.preventDefault();
     if (!isSuperAdmin) return;
-    if (selectedLicenseMode === "oem_lifetime") {
-      const cleaned = oemKeyInput.replace(/[^a-zA-Z0-9]/g, "");
-      if (cleaned.length !== 32) {
-        toast.error(
-          `OEM activation key must be 32 characters (currently ${cleaned.length}).`
-        );
-        return;
-      }
+    const cleaned = oemKeyInput.replace(/[^a-zA-Z0-9]/g, "");
+    if (selectedLicenseMode === "oem_lifetime" && cleaned.length !== 32) {
+      toast.error(
+        `Production Lifetime key must be 32 characters (currently ${cleaned.length}).`
+      );
+      return;
+    }
+    if (
+      selectedLicenseMode === "trial" &&
+      cleaned.length > 0 &&
+      cleaned.length !== 32
+    ) {
+      toast.error(
+        `Signed Trial key must be 32 characters (currently ${cleaned.length}), or leave blank to use the selected expiry date.`
+      );
+      return;
     }
     setSavingLicense(true);
     try {
@@ -586,8 +599,11 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: selectedLicenseMode,
-          licenseKey:
-            selectedLicenseMode === "oem_lifetime" ? oemKeyInput.trim() : undefined,
+          licenseKey: cleaned.length === 32 ? oemKeyInput.trim() : undefined,
+          trialExpiresAt:
+            selectedLicenseMode === "trial" && cleaned.length === 0
+              ? trialExpiryInput
+              : undefined,
         }),
       });
       const json = (await res.json()) as {
@@ -603,8 +619,8 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
       setOemKeyInput("");
       toast.success(
         json.license.mode === "oem_lifetime"
-          ? "OEM Key verified — Lifetime Access Activated!"
-          : "Switched application license to Trial Key"
+          ? "Production Lifetime Key verified — Permanently Activated!"
+          : `Trial Key active until ${json.license.expiresAt?.slice(0, 10) ?? "configured date"}`
       );
       void onRefresh();
     } finally {
@@ -1579,12 +1595,14 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
               </div>
               <Badge
                 variant={
-                  licenseState.mode === "oem_lifetime" ? "success" : "warning"
+                  licenseState.mode === "oem_lifetime"
+                    ? "success"
+                    : licenseState.isBlocked
+                      ? "danger"
+                      : "warning"
                 }
               >
-                {licenseState.mode === "oem_lifetime"
-                  ? "Lifetime Access"
-                  : "Trial License"}
+                {licenseState.statusLabel}
               </Badge>
             </CardHeader>
 
@@ -1594,7 +1612,9 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
                 className={`rounded-xl border p-4 ${
                   licenseState.mode === "oem_lifetime"
                     ? "border-emerald-200 bg-emerald-50/60"
-                    : "border-amber-200 bg-amber-50/50"
+                    : licenseState.isBlocked
+                      ? "border-rose-300 bg-rose-50/70"
+                      : "border-amber-200 bg-amber-50/50"
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1607,29 +1627,39 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
                         className={`size-5 ${
                           licenseState.mode === "oem_lifetime"
                             ? "text-emerald-600"
-                            : "text-amber-600"
+                            : licenseState.isBlocked
+                              ? "text-rose-600"
+                              : "text-amber-600"
                         }`}
                       />
                       {licenseState.mode === "oem_lifetime"
-                        ? "Lifetime Activation Verified (OEM Key)"
-                        : "Trial Key Active — Evaluation Mode"}
+                        ? "Production Lifetime Activated (Permanent)"
+                        : licenseState.isBlocked
+                          ? "Trial Expired — Publishing & TV Playback Locked"
+                          : `Trial Active — ${
+                              licenseState.daysRemaining ?? 14
+                            } Day${licenseState.daysRemaining === 1 ? "" : "s"} Remaining`}
                     </p>
+                    {licenseState.mode === "trial" && licenseState.expiresAt && (
+                      <p className="text-xs font-medium text-zinc-700">
+                        Trial Expiry Date:{" "}
+                        <strong className={licenseState.isBlocked ? "text-rose-700" : "text-amber-900"}>
+                          {licenseState.expiresAt.slice(0, 10)}
+                        </strong>
+                      </p>
+                    )}
                   </div>
                   {isSuperAdmin && !changingLicense && (
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant={licenseState.isBlocked ? "default" : "outline"}
                       onClick={() => {
-                        setSelectedLicenseMode(
-                          licenseState.mode === "oem_lifetime"
-                            ? "oem_lifetime"
-                            : "oem_lifetime"
-                        );
+                        setSelectedLicenseMode("oem_lifetime");
                         setChangingLicense(true);
                       }}
                     >
                       <KeyRound className="size-3.5" />
-                      Change License Key
+                      Replace / Upgrade Key
                     </Button>
                   )}
                 </div>
@@ -1753,10 +1783,38 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
                     </button>
                   </div>
 
-                  {selectedLicenseMode === "oem_lifetime" && (
+                  {selectedLicenseMode === "trial" ? (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">
+                          Trial Expiry Date (Auto-Locks After This Date)
+                        </Label>
+                        <Input
+                          type="date"
+                          className="h-9 text-xs"
+                          value={trialExpiryInput}
+                          onChange={(e) => setTrialExpiryInput(e.target.value)}
+                        />
+                        <p className="text-[11px] text-zinc-500">
+                          Or paste a pre-signed 32-character Trial key (<code>CCTRL-...</code>) below:
+                        </p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">
+                          Optional Signed 32-Character Trial Key (CCTRL)
+                        </Label>
+                        <Input
+                          className="h-9 font-mono text-xs uppercase tracking-wider"
+                          placeholder="CCTRL-YYYY-MMDD-XXXX-XXXX-XXXX-XXXX-XXXX"
+                          value={oemKeyInput}
+                          onChange={(e) => setOemKeyInput(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  ) : (
                     <div className="space-y-1.5">
                       <Label className="text-xs">
-                        Enter 32-Character OEM Activation Key
+                        Enter 32-Character Production Lifetime Key (CCOEM)
                       </Label>
                       <Input
                         className="h-9 font-mono text-xs uppercase tracking-wider"
@@ -1766,7 +1824,7 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
                         required
                       />
                       <p className="text-[11px] text-zinc-500">
-                        Accepts 32 alphanumeric characters (with or without dashes).{" "}
+                        Permanently unlocks this single instance (replaces any active Trial or previous key).{" "}
                         <span className="font-mono font-semibold text-zinc-700">
                           {oemKeyInput.replace(/[^a-zA-Z0-9]/g, "").length}/32
                         </span>
@@ -1788,8 +1846,8 @@ export function TeamTab({ data, onRefresh }: TeamTabProps) {
                       {savingLicense
                         ? "Verifying Key..."
                         : selectedLicenseMode === "oem_lifetime"
-                          ? "Activate Lifetime License"
-                          : "Switch to Trial Key"}
+                          ? "Activate Permanent Lifetime Key"
+                          : "Save & Enforce Trial Expiry"}
                     </Button>
                   </div>
                 </form>

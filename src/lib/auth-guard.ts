@@ -16,6 +16,7 @@ import {
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { getAuthPasswordPolicy } from "@/lib/auth-policy";
+import { getSharedAppLicense } from "@/lib/app-license-store";
 import {
   ALL_PERMISSIONS,
   DEFAULT_PASSWORD_POLICY,
@@ -275,6 +276,8 @@ export interface AccessRequirement {
   disallowAuditor?: boolean;
   permission?: RolePermission;
   allowPendingPasswordChange?: boolean;
+  /** Exempts `/api/auth/license` from expired-trial write lockout so Super Admins can enter a Lifetime Key */
+  allowExpiredLicense?: boolean;
 }
 
 /**
@@ -286,6 +289,26 @@ export async function requireAdminAccess(
   req?: AccessRequirement
 ): Promise<{ session: SessionAccessContext; errorResponse: Response | null }> {
   const session = await getSessionAccess();
+
+  // Enforce commercial Trial expiry on all CMS content/config mutations (`disallowAuditor: true`)
+  // while keeping read views and `/api/auth/license` unlocked so Super Admins can activate a Lifetime Key.
+  if (req?.disallowAuditor && !req?.allowExpiredLicense) {
+    const license = await getSharedAppLicense(false);
+    if (license.isBlocked) {
+      return {
+        session,
+        errorResponse: Response.json(
+          {
+            code: "LICENSE_EXPIRED",
+            error:
+              "Your Crown Canvas Trial license has expired. Go to Team & Access → Application Authentication to enter a valid Production Lifetime Key.",
+          },
+          { status: 402 }
+        ),
+      };
+    }
+  }
+
   if (!session.enforceAuth) {
     return { session, errorResponse: null };
   }

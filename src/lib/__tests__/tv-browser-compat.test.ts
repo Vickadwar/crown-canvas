@@ -112,30 +112,30 @@ describe("Smart TV browser compatibility helpers", () => {
     );
   });
 
-  it("resolves Smart Broadcast Fill cleanly for 16:9 split-stage videos while keeping portrait/uncropped media intact", () => {
-    // Standard 16:9 video in 81% split stage (1.53:1): Smart Broadcast Fill -> cover (zero dark top/bottom bars)
+  it("resolves True 16:9 L-Bar video fit cleanly with 0% logo cropping while supporting explicit Edge-to-Edge Cover", () => {
+    // Exact 16:9 L-Bar stage (1.778:1) + 16:9 video -> `contain` fills 100% natively with 0% cropped logos!
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "smart_fill",
-        stageAspect: 1.53,
+        stageAspect: 16 / 9,
         videoAspect: 16 / 9,
       }),
-      "cover"
+      "contain"
     );
-    // Legacy default `ambient_fit` also upgrades to Smart Broadcast Fill for 16:9 split-stage videos
+    // Legacy default `ambient_fit` on exact 16:9 L-Bar stage also keeps 0% logo cropping
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "ambient_fit",
-        stageAspect: 1.53,
+        stageAspect: 16 / 9,
         videoAspect: 16 / 9,
       }),
-      "cover"
+      "contain"
     );
     // Portrait video in landscape stage stays uncropped (`contain`) in Smart Broadcast Fill
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "smart_fill",
-        stageAspect: 1.53,
+        stageAspect: 16 / 9,
         videoAspect: 9 / 16,
       }),
       "contain"
@@ -144,7 +144,7 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "uncropped_fit",
-        stageAspect: 1.53,
+        stageAspect: 16 / 9,
         videoAspect: 16 / 9,
       }),
       "contain"
@@ -153,7 +153,7 @@ describe("Smart TV browser compatibility helpers", () => {
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "edge_cover",
-        stageAspect: 1.53,
+        stageAspect: 16 / 9,
         videoAspect: 9 / 16,
       }),
       "cover"

@@ -214,6 +214,13 @@ interface PlayerManifest {
     zonesConfig: LayoutZone[];
   } | null;
   screenPaused?: boolean;
+  license?: {
+    mode: "trial" | "oem_lifetime";
+    enforcementState?: "lifetime_active" | "trial_active" | "trial_expired";
+    isBlocked?: boolean;
+    expiresAt?: string | null;
+    daysRemaining?: number | null;
+  };
   tickerMessages?: string[];
   emergencyOverride: {
     id: string;
@@ -273,6 +280,89 @@ const DEMO_PLAYER_ITEMS: PlayerItem[] = DEMO_QUICK_POSTS.map((qp) => ({
   departmentName: qp.departmentName,
   accentColor: qp.accentColor,
 }));
+
+const STORAGE_SESSION_GUARD_KEY = "crown_canvas_session_guard_v1";
+
+function markPlayerSessionCleanExit(): void {
+  try {
+    const raw = safeLocalGet(STORAGE_SESSION_GUARD_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    safeLocalSet(
+      STORAGE_SESSION_GUARD_KEY,
+      JSON.stringify({ ...parsed, cleanExit: true, endedAt: Date.now() })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+function postPlayerDiagnosticEvent(payload: {
+  eventType:
+    | "tab_crash_or_oom"
+    | "video_error"
+    | "watchdog_recovery"
+    | "watchdog_skip"
+    | "js_error"
+    | "react_crash"
+    | "memory_snapshot";
+  severity?: "info" | "warning" | "critical";
+  platformLabel: string;
+  assetTitle?: string | null;
+  assetUrl?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  uptimeSeconds?: number;
+  videoEl?: HTMLVideoElement | null;
+}): void {
+  const token = safeLocalGet(STORAGE_TOKEN_KEY);
+  if (!token) return;
+  try {
+    const perfMem = (
+      performance as unknown as {
+        memory?: { usedJSHeapSize?: number };
+      }
+    ).memory;
+    const heapUsedMb =
+      typeof perfMem?.usedJSHeapSize === "number"
+        ? Math.round(perfMem.usedJSHeapSize / (1024 * 1024))
+        : null;
+    const quality = payload.videoEl?.getVideoPlaybackQuality?.();
+
+    void fetch("/api/player/diagnostics", {
+      method: "POST",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        eventType: payload.eventType,
+        severity: payload.severity ?? "warning",
+        platform: payload.platformLabel,
+        userAgent:
+          typeof navigator !== "undefined"
+            ? navigator.userAgent.slice(0, 300)
+            : "",
+        resolution:
+          typeof window !== "undefined"
+            ? `${window.screen.width}x${window.screen.height}`
+            : "",
+        appVersion: PLAYER_BUILD_VERSION,
+        assetTitle: payload.assetTitle ?? null,
+        assetUrl: payload.assetUrl ?? null,
+        errorCode: payload.errorCode ?? null,
+        errorMessage: payload.errorMessage ?? null,
+        uptimeSeconds: payload.uptimeSeconds ?? 0,
+        heapUsedMb,
+        droppedFrames: quality ? quality.droppedVideoFrames : null,
+        totalFrames: quality ? quality.totalVideoFrames : null,
+      }),
+    }).catch(() => {});
+  } catch {
+    // Non-fatal
+  }
+}
 
 const DEFAULT_TV_PROFILE: TvDeviceProfile = {
   platform: "android_tv",
@@ -387,13 +477,26 @@ export function PlayerClient() {
     };
   }, [manifest]);
 
-  // 1. Initialize stored device token, PWA Service Worker, clock, operating hours & Wake Lock
+  // 1. Initialize stored device token, PWA Service Worker (bypassed on Samsung Tizen to prevent SW RAM leaks),
+  // silent OOM crash detector, clock, operating hours & Wake Lock
   useEffect(() => {
     deviceJitterMsRef.current = Math.floor(Math.random() * 4500);
+    const detectedNow = detectTvDeviceProfile();
+    tvProfileRef.current = detectedNow;
+
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
-        // Non-fatal in dev or restricted webviews
-      });
+      if (detectedNow.platform === "tizen") {
+        // Samsung Tizen's Service Worker cache leaks RAM on long multi-video sessions;
+        // unregister any stale SW and stream videos directly over Cloudflare R2 HTTP Range!
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => {});
+      } else {
+        navigator.serviceWorker.register("/sw.js").catch(() => {
+          // Non-fatal in dev or restricted webviews
+        });
+      }
     }
 
     const initTimer = setTimeout(() => {
@@ -951,6 +1054,159 @@ export function PlayerClient() {
     [syncManifest]
   );
 
+  // Fire-and-forget structured Browser Crash, Silent OOM & Video Stall reporter (for effects)
+  const reportPlayerDiagnostic = useCallback(
+    (payload: {
+      eventType:
+        | "tab_crash_or_oom"
+        | "video_error"
+        | "watchdog_recovery"
+        | "watchdog_skip"
+        | "js_error"
+        | "react_crash"
+        | "memory_snapshot";
+      severity?: "info" | "warning" | "critical";
+      assetTitle?: string | null;
+      assetUrl?: string | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      uptimeSeconds?: number;
+    }) => {
+      const uptimeSeconds =
+        payload.uptimeSeconds ??
+        (sessionStartedAtRef.current > 0
+          ? Math.round((Date.now() - sessionStartedAtRef.current) / 1000)
+          : 0);
+      postPlayerDiagnosticEvent({
+        ...payload,
+        platformLabel: tvProfileRef.current.label,
+        assetTitle: payload.assetTitle ?? currentItemTitleRef.current,
+        uptimeSeconds,
+        videoEl: activeVideoRef.current,
+      });
+    },
+    []
+  );
+
+  // Silent OOM / Hard Tab Crash Guard + Global Error Collectors + 30m Memory Snapshot:
+  // Detects Samsung Tizen / TV browser OOM kills where JS dies before window.onerror can fire!
+  useEffect(() => {
+    if (!deviceToken) return;
+
+    // 1. Inspect prior session marker to detect unclean tab crash / OOM kill
+    try {
+      const prevRaw = safeLocalGet(STORAGE_SESSION_GUARD_KEY);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw) as {
+          startedAt?: number;
+          lastBeatAt?: number;
+          currentTitle?: string | null;
+          cleanExit?: boolean;
+        };
+        if (
+          prev &&
+          prev.cleanExit === false &&
+          typeof prev.lastBeatAt === "number" &&
+          Date.now() - prev.lastBeatAt < 24 * 60 * 60 * 1000
+        ) {
+          const priorUptimeSec =
+            typeof prev.startedAt === "number"
+              ? Math.max(0, Math.round((prev.lastBeatAt - prev.startedAt) / 1000))
+              : 0;
+          reportPlayerDiagnostic({
+            eventType: "tab_crash_or_oom",
+            severity: "critical",
+            assetTitle: prev.currentTitle ?? null,
+            errorMessage: `Unclean browser restart / suspected OOM crash after ${priorUptimeSec}s`,
+            uptimeSeconds: priorUptimeSec,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    const writeAliveMarker = () => {
+      safeLocalSet(
+        STORAGE_SESSION_GUARD_KEY,
+        JSON.stringify({
+          startedAt: sessionStartedAtRef.current || Date.now(),
+          lastBeatAt: Date.now(),
+          currentTitle: currentItemTitleRef.current,
+          cleanExit: false,
+        })
+      );
+    };
+    writeAliveMarker();
+    const aliveTimer = setInterval(writeAliveMarker, 15_000);
+    const memTimer = setInterval(() => {
+      reportPlayerDiagnostic({
+        eventType: "memory_snapshot",
+        severity: "info",
+        errorMessage: "30-minute player health & frame quality snapshot",
+      });
+    }, 30 * 60 * 1000);
+
+    const onWindowError = (ev: ErrorEvent) => {
+      reportPlayerDiagnostic({
+        eventType: "js_error",
+        severity: "warning",
+        errorMessage: (ev.message || "Unhandled browser script error").slice(0, 400),
+      });
+    };
+    const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+      const msg =
+        ev.reason instanceof Error
+          ? ev.reason.message
+          : typeof ev.reason === "string"
+            ? ev.reason
+            : "Unhandled promise rejection";
+      reportPlayerDiagnostic({
+        eventType: "js_error",
+        severity: "warning",
+        errorMessage: msg.slice(0, 400),
+      });
+    };
+    const onPageHideMarkClean = () => {
+      markPlayerSessionCleanExit();
+    };
+
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    window.addEventListener("pagehide", onPageHideMarkClean);
+
+    return () => {
+      clearInterval(aliveTimer);
+      clearInterval(memTimer);
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      window.removeEventListener("pagehide", onPageHideMarkClean);
+    };
+  }, [deviceToken, reportPlayerDiagnostic]);
+
+  // Real Hard Restart (`restart_player`): unregisters stale SW caches, marks clean exit,
+  // and reloads `/player` cleanly so Sony Mini PCs & TVs immediately pick up new Vercel builds!
+  const runHardRestart = useCallback(async () => {
+    markPlayerSessionCleanExit();
+    try {
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => k.startsWith("crown-canvas-shell-"))
+            .map((k) => caches.delete(k))
+        );
+      }
+    } catch {
+      // Non-fatal
+    }
+    window.location.reload();
+  }, []);
+
   // Seamless Soft Reload: refreshes manifest & stages any changed assets silently in the
   // background without calling setCurrentIndex(0) or cutting the active video to black!
   const runSeamlessReload = useCallback(
@@ -1042,10 +1298,12 @@ export function PlayerClient() {
               void ackImmediately();
               setIdentifyBanner(true);
               setTimeout(() => setIdentifyBanner(false), 10_000);
-            } else if (
-              payload.command === "reload" ||
-              payload.command === "restart_player"
-            ) {
+            } else if (payload.command === "restart_player") {
+              // Real Hard Restart: flushes stale SW shell cache & loads latest Vercel player build
+              void ackImmediately().finally(() => {
+                void runHardRestart();
+              });
+            } else if (payload.command === "reload") {
               // Fullscreen-preserving, zero-blackout Soft Reload
               void ackImmediately().finally(() => {
                 void runSeamlessReload(deviceToken);
@@ -1075,6 +1333,7 @@ export function PlayerClient() {
     manifest?.screen?.id,
     syncManifest,
     runSeamlessReload,
+    runHardRestart,
     runAtomicClearCache,
     resetLocalPairing,
     captureAndUploadSnapshot,
@@ -1085,15 +1344,17 @@ export function PlayerClient() {
   const heartbeatActionsRef = useRef({
     runAtomicClearCache,
     runSeamlessReload,
+    runHardRestart,
     captureAndUploadSnapshot,
   });
   useEffect(() => {
     heartbeatActionsRef.current = {
       runAtomicClearCache,
       runSeamlessReload,
+      runHardRestart,
       captureAndUploadSnapshot,
     };
-  }, [runAtomicClearCache, runSeamlessReload, captureAndUploadSnapshot]);
+  }, [runAtomicClearCache, runSeamlessReload, runHardRestart, captureAndUploadSnapshot]);
 
   useEffect(() => {
     if (!deviceToken) return;
@@ -1141,10 +1402,9 @@ export function PlayerClient() {
             await actions.runAtomicClearCache(deviceToken);
           } else if (cmd.command === "screenshot") {
             await actions.captureAndUploadSnapshot(deviceToken);
-          } else if (
-            cmd.command === "reload" ||
-            cmd.command === "restart_player"
-          ) {
+          } else if (cmd.command === "restart_player") {
+            await actions.runHardRestart();
+          } else if (cmd.command === "reload") {
             await actions.runSeamlessReload(deviceToken);
           }
         }
@@ -1691,6 +1951,11 @@ export function PlayerClient() {
       // ~9s stuck: try one clean in-place decoder nudge/reload
       if (stuckTicks === 3 && !recoveredOnce) {
         recoveredOnce = true;
+        reportPlayerDiagnostic({
+          eventType: "watchdog_recovery",
+          severity: "warning",
+          errorMessage: `Video stalled at ${ct.toFixed(1)}s (readyState=${video.readyState}) — attempting decoder reload`,
+        });
         try {
           const resumeAt = ct > 0.5 ? ct : 0;
           video.load();
@@ -1706,6 +1971,11 @@ export function PlayerClient() {
 
       // ~15s stuck: release hung hardware decoder & advance smoothly to next slide
       if (stuckTicks >= 5) {
+        reportPlayerDiagnostic({
+          eventType: "watchdog_skip",
+          severity: "critical",
+          errorMessage: `Video remained hung at ${ct.toFixed(1)}s after recovery — flushed decoder & skipped slide`,
+        });
         try {
           video.pause();
           video.removeAttribute("src");
@@ -1736,6 +2006,7 @@ export function PlayerClient() {
     activeItems.length,
     currentItem?.durationSeconds,
     currentPlaybackUrl,
+    reportPlayerDiagnostic,
   ]);
 
   // Buffer-Ready (`canplay`) Synced Autoplay on ONE persistent <video> node:
@@ -2185,6 +2456,7 @@ export function PlayerClient() {
         ? Date.now() - sessionStartedAtRef.current
         : 0;
     if (uptimeMs >= 6 * 60 * 60 * 1000) {
+      markPlayerSessionCleanExit();
       window.location.reload();
     }
   }, [isEcoStandby, deviceToken]);
@@ -2430,19 +2702,69 @@ export function PlayerClient() {
                 setVideoFrameReadyKey(videoContentKey);
               }}
               onEnded={(e) => {
-                captureVideoFreezeFrame(e.currentTarget);
+                const v = e.currentTarget;
+                captureVideoFreezeFrame(v);
                 setVideoManualPaused(false);
+                // On Samsung Tizen / LG webOS / Android TV (singleVideoDecoder), explicitly
+                // flush native AVPlay hardware decoder surfaces between clips with a 150ms GC
+                // pause so multi-video playlists NEVER leak RAM and crash at minute 2!
+                if (tvProfile.singleVideoDecoder && activeItems.length > 1) {
+                  try {
+                    v.pause();
+                    v.removeAttribute("src");
+                    v.load();
+                  } catch {
+                    // Non-fatal
+                  }
+                  setTimeout(() => {
+                    setCurrentIndex(
+                      (prev) => (prev + 1) % Math.max(1, activeItems.length)
+                    );
+                  }, 150);
+                  return;
+                }
                 setCurrentIndex(
                   (prev) => (prev + 1) % Math.max(1, activeItems.length)
                 );
               }}
               onError={(e) => {
+                const v = e.currentTarget;
                 if (allowCors && !videoSrc.startsWith("blob:")) {
                   setCorsFallbackKey(videoContentKey);
                   return;
                 }
-                captureVideoFreezeFrame(e.currentTarget);
+                const mediaErrCode = v.error?.code;
+                const errLabel =
+                  mediaErrCode === 1
+                    ? "MEDIA_ERR_ABORTED"
+                    : mediaErrCode === 2
+                      ? "MEDIA_ERR_NETWORK"
+                      : mediaErrCode === 3
+                        ? "MEDIA_ERR_DECODE"
+                        : mediaErrCode === 4
+                          ? "MEDIA_ERR_SRC_NOT_SUPPORTED"
+                          : "MEDIA_ERR_UNKNOWN";
+                postPlayerDiagnosticEvent({
+                  eventType: "video_error",
+                  severity: "critical",
+                  platformLabel: tvProfile.label,
+                  assetTitle: currentItem.title,
+                  assetUrl: currentItem.publicUrl,
+                  errorCode: errLabel,
+                  errorMessage: `${errLabel}: ${v.error?.message || "Browser could not decode or stream video"}`,
+                  videoEl: v,
+                });
+                captureVideoFreezeFrame(v);
                 setVideoManualPaused(false);
+                if (tvProfile.singleVideoDecoder) {
+                  try {
+                    v.pause();
+                    v.removeAttribute("src");
+                    v.load();
+                  } catch {
+                    // Non-fatal
+                  }
+                }
                 setCurrentIndex(
                   (prev) => (prev + 1) % Math.max(1, activeItems.length)
                 );
@@ -2749,6 +3071,36 @@ export function PlayerClient() {
             <span>Offline-First Local Cache • Multi-Zone Display Engine</span>
             <span>Universal Screen Pairing</span>
           </footer>
+        </div>
+      ) : !demoMode && manifest?.license?.isBlocked ? (
+        <div
+          onDoubleClick={toggleFullscreen}
+          className="flex h-full w-full flex-col items-center justify-center bg-[#09090b] p-12 text-center text-white select-none"
+        >
+          <div className="mb-6 rounded-2xl bg-white px-6 py-3 shadow-xl">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={CROWN_OFFICIAL_LOGO_URL}
+              alt="Crown Paints"
+              className="h-11 w-auto object-contain"
+            />
+          </div>
+          <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-4 py-1 text-xs font-bold uppercase tracking-widest text-rose-300">
+            License Activation Required
+          </span>
+          <h1 className="mt-5 text-3xl font-extrabold tracking-tight md:text-5xl">
+            Crown Canvas Trial License Expired
+          </h1>
+          <p className="mt-3 max-w-xl text-sm text-zinc-400 md:text-base">
+            Please contact your IT or System Administrator to activate a Production
+            Lifetime Key under <strong>Team &amp; Access → Application Authentication</strong>.
+            Playback will resume automatically once activated.
+          </p>
+          {manifest.license.expiresAt && (
+            <p className="mt-4 font-mono text-xs text-zinc-500">
+              Trial ended on {manifest.license.expiresAt.slice(0, 10)} • Display: {manifest.screen.name}
+            </p>
+          )}
         </div>
       ) : isScreenPaused && manifest ? (
         <div
