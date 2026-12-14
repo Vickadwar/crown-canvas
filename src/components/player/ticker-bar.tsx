@@ -194,12 +194,12 @@ export function TickerBar({
       className={`relative flex shrink-0 items-center overflow-hidden border-t border-zinc-200 bg-white antialiased ${
         compact
           ? "h-[clamp(36px,4.8vh,50px)]"
-          : "h-[calc(3.3*var(--u,1vw))]"
+          : "h-[calc(3.9*var(--u,1vw))]"
       }`}
     >
       <div
         className={`z-10 flex h-full shrink-0 items-center border-r border-zinc-200 bg-white ${
-          compact ? "px-3" : "px-[calc(0.95*var(--u,1vw))]"
+          compact ? "px-3" : "px-[calc(1*var(--u,1vw))]"
         }`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -209,7 +209,7 @@ export function TickerBar({
           className={
             compact
               ? "h-[clamp(22px,3.3vh,36px)] w-auto object-contain"
-              : "h-[calc(2.3*var(--u,1vw))] w-auto object-contain"
+              : "h-[calc(2.55*var(--u,1vw))] w-auto object-contain"
           }
         />
       </div>
@@ -219,7 +219,7 @@ export function TickerBar({
           className={`animate-crown-ticker items-center gap-[calc(2.4*var(--u,1vw))] px-[calc(1.1*var(--u,1vw))] font-semibold text-zinc-900 ${
             compact
               ? "text-[clamp(11px,1.35vh,13px)]"
-              : "text-[calc(0.88*var(--u,1vw))]"
+              : "text-[calc(0.94*var(--u,1vw))]"
           }`}
         >
           {[...items, ...items].map((item, i) => (
@@ -274,12 +274,12 @@ export function TickerBar({
               <div
                 key={partner.id}
                 title={partner.name}
-                className={`flex items-center justify-center rounded-[calc(0.4*var(--u,1vw))] border border-zinc-200/80 bg-white px-[calc(0.35*var(--u,1vw))] ${
+                className={`flex items-center justify-center rounded-[calc(0.4*var(--u,1vw))] border border-zinc-200/80 bg-white px-[calc(0.38*var(--u,1vw))] ${
                   rightRailWidthClass
-                    ? "h-[calc(2.35*var(--u,1vw))] min-w-0 flex-1"
+                    ? "h-[calc(2.7*var(--u,1vw))] min-w-0 flex-1"
                     : compact
                       ? "h-[clamp(24px,3.4vh,34px)] w-[clamp(66px,7vw,90px)]"
-                      : "h-[calc(2.35*var(--u,1vw))] w-[calc(6.4*var(--u,1vw))]"
+                      : "h-[calc(2.7*var(--u,1vw))] w-[calc(6.8*var(--u,1vw))]"
                 }`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -289,7 +289,7 @@ export function TickerBar({
                   className={
                     compact
                       ? "h-[clamp(16px,2.3vh,24px)] w-auto max-w-[74px] object-contain"
-                      : "h-[calc(1.75*var(--u,1vw))] w-auto max-w-full object-contain"
+                      : "h-[calc(2*var(--u,1vw))] w-auto max-w-full object-contain"
                   }
                 />
               </div>

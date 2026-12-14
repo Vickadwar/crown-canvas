@@ -112,8 +112,25 @@ describe("Smart TV browser compatibility helpers", () => {
     );
   });
 
-  it("resolves True 16:9 L-Bar video fit cleanly with 0% logo cropping while supporting explicit Edge-to-Edge Cover", () => {
-    // Exact 16:9 L-Bar stage (1.778:1) + 16:9 video -> `contain` fills 100% natively with 0% cropped logos!
+  it("resolves video fit with 0% logo cropping across all TV stage ratios while supporting explicit Edge-to-Edge Cover", () => {
+    // Classic 81% split stage (~1.55:1 to 1.62:1) + 16:9 video -> `contain` guarantees 0% cropped logos on any TV size
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "smart_fill",
+        stageAspect: 1.55,
+        videoAspect: 16 / 9,
+      }),
+      "contain"
+    );
+    assert.equal(
+      resolveVideoObjectFit({
+        mediaFitMode: "smart_fill",
+        stageAspect: 1.62,
+        videoAspect: 16 / 9,
+      }),
+      "contain"
+    );
+    // Exact 16:9 stage + 16:9 video -> `contain` fills 100% natively with 0% cropped logos
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "smart_fill",
@@ -122,11 +139,11 @@ describe("Smart TV browser compatibility helpers", () => {
       }),
       "contain"
     );
-    // Legacy default `ambient_fit` on exact 16:9 L-Bar stage also keeps 0% logo cropping
+    // Legacy default `ambient_fit` also keeps 0% logo cropping
     assert.equal(
       resolveVideoObjectFit({
         mediaFitMode: "ambient_fit",
-        stageAspect: 16 / 9,
+        stageAspect: 1.6,
         videoAspect: 16 / 9,
       }),
       "contain"
